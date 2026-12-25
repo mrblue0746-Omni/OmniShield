@@ -234,4 +234,97 @@ class LocalProxyServerIntegrationTest {
             proxy.stop()
         }
     }
+
+    @Test
+    fun httpConnectReturns400OnInvalidTargetAnd502WhenUnreachable() {
+        val (proxy, stats) = startProxy(ShieldConfig(dohEnabled = false))
+        try {
+            Socket("127.0.0.1", proxy.actualPort).use { client ->
+                client.soTimeout = 5000
+                client.getOutputStream().write("CONNECT bad:notaport HTTP/1.1\r\nHost: bad\r\n\r\n".toByteArray())
+                client.getOutputStream().flush()
+                assertTrue(readHttpResponseHeader(client).contains("400"))
+            }
+
+            val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            Socket("127.0.0.1", proxy.actualPort).use { client ->
+                client.soTimeout = 5000
+                client.getOutputStream().write("CONNECT 127.0.0.1:$closedPort HTTP/1.1\r\nHost: 127.0.0.1:$closedPort\r\n\r\n".toByteArray())
+                client.getOutputStream().flush()
+                assertTrue(readHttpResponseHeader(client).contains("502"))
+            }
+            assertTrue(stats.snapshot().failedConnections >= 2)
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun excludedDomainSkipsTlsSplitting() {
+        val hello = TestTlsFixtures.buildClientHello("bank.example")
+        val config = ShieldConfig(
+            dohEnabled = false,
+            bypassMode = BypassMode.TLS_RECORD_SPLIT,
+            domainRuleMode = com.omnishield.app.core.DomainRuleMode.ALL_EXCEPT_EXCLUDED,
+            domainRulesRaw = "bank.example"
+        )
+        val (proxy, stats) = startProxy(config)
+        try {
+            withEchoServer { echoPort, received ->
+                Socket("127.0.0.1", proxy.actualPort).use { client ->
+                    client.soTimeout = 5000
+                    val out = client.getOutputStream()
+                    out.write("CONNECT bank.example:$echoPort HTTP/1.1\r\nHost: bank.example:$echoPort\r\n\r\n".toByteArray())
+                    out.flush()
+                    assertTrue(readHttpResponseHeader(client).contains("200"))
+
+                    out.write(hello)
+                    out.flush()
+                    client.shutdownOutput()
+                    assertArrayEquals(hello, client.getInputStream().readBytes())
+                }
+                assertArrayEquals(hello, received.get())
+                assertEquals(0L, stats.snapshot().tlsSplitCount)
+            }
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun socks5Ipv4ConnectRelaysPayload() {
+        val (proxy, _) = startProxy(ShieldConfig(dohEnabled = false, bypassMode = BypassMode.NONE))
+        try {
+            withEchoServer { echoPort, _ ->
+                Socket("127.0.0.1", proxy.actualPort).use { client ->
+                    client.soTimeout = 5000
+                    val out = client.getOutputStream()
+                    val input = client.getInputStream()
+                    out.write(byteArrayOf(0x05, 0x01, 0x00))
+                    out.flush()
+                    assertArrayEquals(byteArrayOf(0x05, 0x00), input.readNBytes(2))
+
+                    out.write(
+                        byteArrayOf(
+                            0x05, 0x01, 0x00, 0x01,
+                            127, 0, 0, 1,
+                            ((echoPort ushr 8) and 0xFF).toByte(),
+                            (echoPort and 0xFF).toByte()
+                        )
+                    )
+                    out.flush()
+                    val reply = input.readNBytes(10)
+                    assertEquals(0x00, reply[1].toInt() and 0xFF)
+
+                    val msg = "ipv4-relay".toByteArray(StandardCharsets.US_ASCII)
+                    out.write(msg)
+                    out.flush()
+                    client.shutdownOutput()
+                    assertArrayEquals(msg, input.readBytes())
+                }
+            }
+        } finally {
+            proxy.stop()
+        }
+    }
 }

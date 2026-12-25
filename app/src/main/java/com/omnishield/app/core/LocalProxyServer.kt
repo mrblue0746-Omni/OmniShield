@@ -11,8 +11,12 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,7 +27,8 @@ class LocalProxyServer(
     private val socketProtector: SocketProtector = SocketProtector.NO_OP,
     val stats: ProxyStats = ProxyStats(),
     private val connectTimeoutMs: Int = ShieldConfig.CONNECT_TIMEOUT_MS,
-    private val readTimeoutMs: Int = ShieldConfig.READ_TIMEOUT_MS
+    private val readTimeoutMs: Int = ShieldConfig.READ_TIMEOUT_MS,
+    private val maxConcurrentConnections: Int = DEFAULT_MAX_CONCURRENT_CONNECTIONS
 ) {
     private val running = AtomicBoolean(false)
     @Volatile
@@ -32,6 +37,9 @@ class LocalProxyServer(
     private var acceptThread: Thread? = null
     @Volatile
     private var workerPool: ExecutorService? = null
+    @Volatile
+    private var relayPool: ExecutorService? = null
+    private val connectionSlots = Semaphore(maxConcurrentConnections)
 
     val isRunning: Boolean
         get() = running.get()
@@ -57,13 +65,30 @@ class LocalProxyServer(
             socket.bind(InetSocketAddress(InetAddress.getByName(targetHost), targetPort), 128)
             serverSocket = socket
 
-            val seq = AtomicInteger(1)
-            val pool = Executors.newCachedThreadPool { r ->
-                Thread(r, "omnishield-proxy-${seq.getAndIncrement()}").apply { isDaemon = true }
-            }
-            workerPool = pool
+            val clientSeq = AtomicInteger(1)
+            val clients = ThreadPoolExecutor(
+                4,
+                maxConcurrentConnections,
+                60L,
+                TimeUnit.SECONDS,
+                SynchronousQueue(),
+                { r -> Thread(r, "omnishield-proxy-${clientSeq.getAndIncrement()}").apply { isDaemon = true } },
+                ThreadPoolExecutor.AbortPolicy()
+            )
+            val relaySeq = AtomicInteger(1)
+            val relays = ThreadPoolExecutor(
+                4,
+                maxConcurrentConnections,
+                60L,
+                TimeUnit.SECONDS,
+                SynchronousQueue(),
+                { r -> Thread(r, "omnishield-relay-${relaySeq.getAndIncrement()}").apply { isDaemon = true } },
+                ThreadPoolExecutor.AbortPolicy()
+            )
+            workerPool = clients
+            relayPool = relays
 
-            val thread = Thread({ acceptLoop(socket, pool) }, "omnishield-accept").apply {
+            val thread = Thread({ acceptLoop(socket, clients) }, "omnishield-accept").apply {
                 isDaemon = true
                 start()
             }
@@ -73,6 +98,10 @@ class LocalProxyServer(
             running.set(false)
             runCatching { serverSocket?.close() }
             serverSocket = null
+            workerPool?.shutdownNow()
+            relayPool?.shutdownNow()
+            workerPool = null
+            relayPool = null
             throw e
         }
     }
@@ -84,8 +113,11 @@ class LocalProxyServer(
         acceptThread?.interrupt()
         acceptThread = null
         workerPool?.shutdownNow()
+        relayPool?.shutdownNow()
         runCatching { workerPool?.awaitTermination(2, TimeUnit.SECONDS) }
+        runCatching { relayPool?.awaitTermination(2, TimeUnit.SECONDS) }
         workerPool = null
+        relayPool = null
     }
 
     private fun acceptLoop(server: ServerSocket, pool: ExecutorService) {
@@ -96,9 +128,25 @@ class LocalProxyServer(
                 if (!running.get()) break
                 continue
             }
+            if (!connectionSlots.tryAcquire()) {
+                stats.recordFailedConnection()
+                runCatching { client.close() }
+                continue
+            }
             try {
-                pool.execute { handleClient(client) }
+                pool.execute {
+                    try {
+                        handleClient(client)
+                    } finally {
+                        connectionSlots.release()
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                connectionSlots.release()
+                stats.recordFailedConnection()
+                runCatching { client.close() }
             } catch (_: Exception) {
+                connectionSlots.release()
                 runCatching { client.close() }
             }
         }
@@ -381,12 +429,19 @@ class LocalProxyServer(
         val remoteIn = remote.getInputStream()
         val remoteOut = remote.getOutputStream()
 
-        val inboundThread = Thread({
-            copyStream(remoteIn, clientOut) { bytes -> stats.addBytesReceived(bytes) }
-            runCatching { client.shutdownOutput() }
-        }, "omnishield-relay-in").apply {
-            isDaemon = true
-            start()
+        val inboundDone = CountDownLatch(1)
+        val inboundExecutor = relayPool ?: return
+        try {
+            inboundExecutor.execute {
+                try {
+                    copyStream(remoteIn, clientOut) { bytes -> stats.addBytesReceived(bytes) }
+                    runCatching { client.shutdownOutput() }
+                } finally {
+                    inboundDone.countDown()
+                }
+            }
+        } catch (_: Exception) {
+            return
         }
 
         var didTlsSplit = false
@@ -444,7 +499,7 @@ class LocalProxyServer(
             // Stream closed or reset
         } finally {
             runCatching { remote.shutdownOutput() }
-            runCatching { inboundThread.join(15_000) }
+            runCatching { inboundDone.await(HALF_CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) }
         }
     }
 
@@ -456,17 +511,30 @@ class LocalProxyServer(
         remoteIn: InputStream,
         remoteOut: OutputStream
     ) {
-        val inboundThread = Thread({
-            copyStream(remoteIn, clientOut) { bytes -> stats.addBytesReceived(bytes) }
-            runCatching { client.shutdownOutput() }
-        }, "omnishield-http-in").apply {
-            isDaemon = true
-            start()
+        val inboundDone = CountDownLatch(1)
+        val inboundExecutor = relayPool ?: return
+        try {
+            inboundExecutor.execute {
+                try {
+                    copyStream(remoteIn, clientOut) { bytes -> stats.addBytesReceived(bytes) }
+                    runCatching { client.shutdownOutput() }
+                    // Plain HTTP forwarding forces Connection: close, so close client socket
+                    // once the server finishes responding so blocked clientIn.read() exits promptly.
+                    runCatching { client.close() }
+                } finally {
+                    inboundDone.countDown()
+                }
+            }
+        } catch (_: Exception) {
+            return
         }
 
-        copyStream(clientIn, remoteOut) { bytes -> stats.addBytesSent(bytes) }
-        runCatching { remote.shutdownOutput() }
-        runCatching { inboundThread.join(15_000) }
+        try {
+            copyStream(clientIn, remoteOut) { bytes -> stats.addBytesSent(bytes) }
+        } finally {
+            runCatching { remote.shutdownOutput() }
+            runCatching { inboundDone.await(HALF_CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) }
+        }
     }
 
     private fun assembleTlsRecord(initialBuf: ByteArray, initialRead: Int, input: InputStream): ByteArray {
@@ -653,5 +721,10 @@ class LocalProxyServer(
             offset += n
         }
         return true
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONCURRENT_CONNECTIONS = 128
+        private const val HALF_CLOSE_WAIT_MS = 3_000L
     }
 }

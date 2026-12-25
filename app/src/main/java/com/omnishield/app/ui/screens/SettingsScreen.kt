@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,10 +72,15 @@ fun SettingsScreen(
     val notify = LocalNotifier.current
 
     var portText by remember(config.listenPort) { mutableStateOf(config.listenPort.toString()) }
+    var chunkSlider by remember(config.tcpChunkSize) { mutableFloatStateOf(config.tcpChunkSize.toFloat()) }
+    var delaySlider by remember(config.chunkDelayMs) { mutableFloatStateOf(config.chunkDelayMs.toFloat()) }
     var showAppPicker by remember { mutableStateOf(false) }
 
     val parsedRuleCount = remember(config.domainRulesRaw) {
         DomainRuleMatcher.parseRules(config.domainRulesRaw).size
+    }
+    val customUrlError = remember(config.customDohUrl) {
+        DomainRuleMatcher.validateCustomDohUrl(config.customDohUrl)
     }
     val customIpValid = remember(config.customDohBootstrapIp) {
         config.customDohBootstrapIp.isBlank() || DomainRuleMatcher.isIpLiteral(config.customDohBootstrapIp)
@@ -112,11 +119,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("TCP chunk size", style = MaterialTheme.typography.bodyMedium)
-                            PillBadge("${config.tcpChunkSize} bytes", active = true)
+                            PillBadge("${chunkSlider.toInt()} bytes", active = true)
                         }
                         Slider(
-                            value = config.tcpChunkSize.toFloat(),
-                            onValueChange = { vm.setTcpChunkSize(it.toInt()) },
+                            value = chunkSlider,
+                            onValueChange = { chunkSlider = it },
+                            onValueChangeFinished = { vm.setTcpChunkSize(chunkSlider.toInt()) },
                             valueRange = ShieldConfig.MIN_CHUNK_SIZE.toFloat()..ShieldConfig.MAX_CHUNK_SIZE.toFloat()
                         )
 
@@ -126,11 +134,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("Inter-chunk delay", style = MaterialTheme.typography.bodyMedium)
-                            PillBadge("${config.chunkDelayMs} ms", active = config.chunkDelayMs > 0)
+                            PillBadge("${delaySlider.toInt()} ms", active = delaySlider.toInt() > 0)
                         }
                         Slider(
-                            value = config.chunkDelayMs.toFloat(),
-                            onValueChange = { vm.setChunkDelayMs(it.toInt()) },
+                            value = delaySlider,
+                            onValueChange = { delaySlider = it },
+                            onValueChangeFinished = { vm.setChunkDelayMs(delaySlider.toInt()) },
                             valueRange = ShieldConfig.MIN_CHUNK_DELAY_MS.toFloat()..ShieldConfig.MAX_CHUNK_DELAY_MS.toFloat()
                         )
                     }
@@ -206,6 +215,8 @@ fun SettingsScreen(
                                 onValueChange = vm::setCustomDohUrl,
                                 label = { Text("Custom DoH URL (HTTPS)") },
                                 placeholder = { Text("https://dns.example/dns-query") },
+                                isError = customUrlError != null,
+                                supportingText = customUrlError?.let { msg -> { Text(msg) } },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -217,7 +228,7 @@ fun SettingsScreen(
                                 placeholder = { Text("1.1.1.1") },
                                 isError = !customIpValid,
                                 supportingText = if (!customIpValid) {
-                                    { Text("Enter a valid numeric IP literal") }
+                                    { Text("Enter a valid numeric IPv4 or IPv6 literal") }
                                 } else null,
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
@@ -227,8 +238,13 @@ fun SettingsScreen(
 
                         SettingToggleRow(
                             title = "Split DoH SNI Handshake",
-                            description = "Fragments the TLS ClientHello sent to the DoH resolver itself",
+                            description = if (config.bypassMode == BypassMode.NONE) {
+                                "Anti-DPI mode is None — DoH TLS splitting is currently skipped"
+                            } else {
+                                "Applies ${config.bypassMode.shortLabel} to the DoH resolver handshake"
+                            },
                             checked = config.splitDohSni,
+                            enabled = config.bypassMode != BypassMode.NONE,
                             onCheckedChange = vm::setSplitDohSni
                         )
                         SettingToggleRow(
@@ -243,6 +259,18 @@ fun SettingsScreen(
                             checked = config.fallbackToSystemDns,
                             onCheckedChange = vm::setFallbackToSystemDns
                         )
+
+                        OutlinedButton(
+                            onClick = {
+                                val cleared = vm.clearDnsCache()
+                                notify(if (cleared) "DoH DNS cache cleared" else "Start OmniShield first to clear live DNS cache")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Clear DNS Cache")
+                        }
                     }
                 }
             }
@@ -252,7 +280,7 @@ fun SettingsScreen(
         item {
             SectionCard(
                 title = "Local Proxy Network",
-                subtitle = "Changes apply the next time you start OmniShield"
+                subtitle = "Changes apply after restarting OmniShield"
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

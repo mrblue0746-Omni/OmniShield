@@ -5,6 +5,24 @@ All notable changes to **OmniShield** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **DoH validation & caching (`DohResolver`):** Verify DNS `QR` bit and `RCODE` (`NOERROR`/`NXDOMAIN` only) before caching so transient `SERVFAIL`/`REFUSED` responses are never cached and properly fail over to `fallbackIp`; enforce per-chunk and cumulative 64 KiB body caps in `readChunkedBody()`; evict soonest-expiring cache entries instead of arbitrary hash order.
+- **IPv4 DNS fragment guard (`DnsPacketHelper`):** Reject IPv4-fragmented packets (MF bit or non-zero fragment offset) in `parseIpv4UdpDnsQuery()`.
+- **Strict IP & custom DoH URL validation (`DomainRuleMatcher`, `SettingsScreen`):** Tighten IPv6 literal parsing (rejecting malformed strings like `:::`, `1.2.3:4`, or >8 groups) and show inline validation errors for malformed or non-HTTPS custom DoH URLs.
+- **ClientHello split accounting (`DpiBypassEngine`, `DohResolver`):** Only increment TLS split counters for genuine ClientHello (`0x01`) handshake records, align DoH `splitDohSni` with the selected `BypassMode`, and track DoH splits separately (`dohTlsSplitCount`).
+- **Background service safety (`LocalVpnService`, `ProxyService`, `ShieldRuntime`):** Move `ServerSocket.bind()`, `getInstalledApplications()`, and `builder.establish()` off the main thread with generation-based cancellation, and use `stopService()` fallback when stopping inactive services.
+
+### Changed
+- **Bounded proxy concurrency & faster cleanup (`LocalProxyServer`):** Replace unbounded cached threads with `Semaphore(128)` + bounded `ThreadPoolExecutor` client/relay pools, shorten half-close waits to 3s, and close plain HTTP (`Connection: close`) client sockets promptly once the server finishes responding.
+- **Performance & lifecycle polish:** Gate 500 ms stats polling on `Lifecycle.State.STARTED` + `isRunning`, dirty-check log copies via `logVersion`, debounce slider `SharedPreferences` writes via `onValueChangeFinished`, decode app icons asynchronously with an `LruCache`, and reuse `SimpleDateFormat` via `ThreadLocal`.
+- **Self-test & manifest hardening:** Decode chunked `Transfer-Encoding` responses in `SelfTestRunner`, add Android 12+ `data_extraction_rules.xml`, tighten `proguard-rules.pro`, and upgrade CI actions to Node 24 major versions (`checkout@v7`, `setup-java@v6`, `setup-gradle@v6`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`).
+
+### Added
+- **UX & accessibility:** One-tap **Restart required** banner on **Shield** when port/LAN/app rules change while active, **Clear DNS Cache** button under **Bypass → Encrypted DNS**, warning/error count badge on the **Logs** tab, detected Wi-Fi LAN IPv4 readout in **Setup** when **Allow LAN** is enabled, and TalkBack `Role.Button` / `stateDescription` semantics on the power button.
+- **Expanded tests:** Added `DohResolverTest` and `FragmentingSocketTest` plus expanded cases in `DnsPacketHelperTest`, `DomainRuleTest`, and `LocalProxyServerIntegrationTest`.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

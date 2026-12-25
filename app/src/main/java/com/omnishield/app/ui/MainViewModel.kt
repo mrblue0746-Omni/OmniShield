@@ -51,13 +51,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val selfPackageName: String = application.packageName
 
-    init {
-        viewModelScope.launch {
-            while (isActive) {
-                ShieldRuntime.refreshSnapshot()
-                delay(500)
-            }
-        }
+    fun refreshSnapshot() {
+        ShieldRuntime.refreshSnapshot()
     }
 
     fun updateConfig(transform: (ShieldConfig) -> ShieldConfig) {
@@ -89,6 +84,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLogs() {
         ShieldRuntime.clearLogs()
     }
+
+    fun clearDnsCache(): Boolean = ShieldRuntime.clearDnsCache()
 
     fun resetStats() {
         ShieldRuntime.resetCounters()

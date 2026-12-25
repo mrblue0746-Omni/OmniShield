@@ -11,6 +11,7 @@ import com.omnishield.app.core.DohResolver
 import com.omnishield.app.core.LocalProxyServer
 import com.omnishield.app.core.LogSeverity
 import com.omnishield.app.core.OperationMode
+import com.omnishield.app.core.ShieldConfig
 import com.omnishield.app.core.SocketProtector
 import com.omnishield.app.core.VpnAppRuleResolver
 import com.omnishield.app.data.ConfigStore
@@ -21,16 +22,25 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class LocalVpnService : VpnService() {
     private lateinit var configStore: ConfigStore
+    @Volatile
     private var proxyServer: LocalProxyServer? = null
-    private var dohResolver: DohResolver? = null
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile
     private var tunReaderThread: Thread? = null
+    @Volatile
     private var dnsPool: ExecutorService? = null
     private val tunRunning = AtomicBoolean(false)
+    private val startingOrRunning = AtomicBoolean(false)
+    private val generation = AtomicLong(0)
     private val tunWriteLock = Any()
+    private val startupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "omnishield-vpn-start").apply { isDaemon = true }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -52,10 +62,20 @@ class LocalVpnService : VpnService() {
         )
         ProxyNotificationHelper.startForegroundCompat(this, initialNotif)
 
-        if (tunRunning.get()) {
+        if (!startingOrRunning.compareAndSet(false, true)) {
             return START_STICKY
         }
+        val myGen = generation.incrementAndGet()
 
+        startupExecutor.execute {
+            startVpnAsync(myGen, config)
+        }
+        return START_STICKY
+    }
+
+    private fun startVpnAsync(myGen: Long, config: ShieldConfig) {
+        var localServer: LocalProxyServer? = null
+        var localTun: ParcelFileDescriptor? = null
         try {
             val protector = SocketProtector { socket -> protect(socket) }
             val resolver = DohResolver(
@@ -63,8 +83,6 @@ class LocalVpnService : VpnService() {
                 socketProtector = protector,
                 stats = ShieldRuntime.stats
             )
-            dohResolver = resolver
-
             val server = LocalProxyServer(
                 configProvider = { configStore.current() },
                 dohResolver = resolver,
@@ -72,7 +90,12 @@ class LocalVpnService : VpnService() {
                 stats = ShieldRuntime.stats
             )
             val actualPort = server.start(bindHost = "127.0.0.1", port = config.listenPort)
-            proxyServer = server
+            localServer = server
+
+            if (generation.get() != myGen) {
+                server.stop()
+                return
+            }
 
             val builder = Builder()
                 .setSession("OmniShield")
@@ -115,9 +138,24 @@ class LocalVpnService : VpnService() {
                 )
             }
 
+            if (generation.get() != myGen) {
+                server.stop()
+                return
+            }
+
             val tun = builder.establish()
                 ?: throw IllegalStateException("VPN permission denied or revoked by system.")
+            localTun = tun
+
+            if (generation.get() != myGen) {
+                runCatching { tun.close() }
+                server.stop()
+                return
+            }
+
+            proxyServer = server
             tunInterface = tun
+            ShieldRuntime.attachDohResolver(resolver)
 
             val pool = Executors.newFixedThreadPool(DNS_WORKER_THREADS) { r ->
                 Thread(r, "omnishield-doh-tun").apply { isDaemon = true }
@@ -161,9 +199,13 @@ class LocalVpnService : VpnService() {
                 mode = OperationMode.VPN_DOH_PROXY,
                 boundHost = "127.0.0.1",
                 actualPort = actualPort,
+                configSnapshot = config,
                 statusNote = note
             )
         } catch (e: Exception) {
+            runCatching { localTun?.close() }
+            runCatching { localServer?.stop() }
+            if (generation.get() != myGen) return
             val msg = e.message ?: e.javaClass.simpleName
             ShieldRuntime.stats.log(
                 enabled = config.enableConnectionLogs,
@@ -174,12 +216,11 @@ class LocalVpnService : VpnService() {
                 detail = msg
             )
             cleanupResources()
+            startingOrRunning.set(false)
             ShieldRuntime.markStopped(this, error = "VPN start failed: $msg")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
-
-        return START_STICKY
     }
 
     private fun runTunLoop(
@@ -231,7 +272,6 @@ class LocalVpnService : VpnService() {
                     }
                 }
             } catch (_: Exception) {
-                // Pool shutting down
                 break
             }
         }
@@ -252,7 +292,8 @@ class LocalVpnService : VpnService() {
     }
 
     private fun stopVpnAndSelf(error: String? = null) {
-        val wasRunning = tunRunning.get() || proxyServer?.isRunning == true
+        generation.incrementAndGet()
+        val wasRunning = startingOrRunning.getAndSet(false) || tunRunning.get() || proxyServer?.isRunning == true
         cleanupResources()
         if (wasRunning) {
             ShieldRuntime.stats.log(
@@ -288,7 +329,10 @@ class LocalVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        generation.incrementAndGet()
+        startingOrRunning.set(false)
         cleanupResources()
+        startupExecutor.shutdownNow()
         if (ShieldRuntime.state.value.activeMode == OperationMode.VPN_DOH_PROXY) {
             ShieldRuntime.markStopped(this)
         }

@@ -49,12 +49,41 @@ class DomainRuleTest {
     }
 
     @Test
-    fun isIpLiteralDetectsIpv4AndIpv6() {
+    fun isIpLiteralDetectsIpv4AndStrictIpv6() {
         assertTrue(DomainRuleMatcher.isIpLiteral("127.0.0.1"))
         assertTrue(DomainRuleMatcher.isIpLiteral("1.1.1.1"))
         assertTrue(DomainRuleMatcher.isIpLiteral("2606:4700:4700::1111"))
         assertTrue(DomainRuleMatcher.isIpLiteral("[::1]"))
+        assertTrue(DomainRuleMatcher.isIpLiteral("::ffff:192.0.2.1"))
+        assertFalse(DomainRuleMatcher.isIpLiteral(":::"))
+        assertFalse(DomainRuleMatcher.isIpLiteral("1.2.3:4"))
+        assertFalse(DomainRuleMatcher.isIpLiteral("1:2:3:4:5:6:7:8:9"))
         assertFalse(DomainRuleMatcher.isIpLiteral("999.0.0.1"))
         assertFalse(DomainRuleMatcher.isIpLiteral("cloudflare-dns.com"))
+    }
+
+    @Test
+    fun validateCustomDohUrlAndResolveEndpoint() {
+        assertEquals(null, DomainRuleMatcher.validateCustomDohUrl("https://dns.example/dns-query"))
+        assertTrue(DomainRuleMatcher.validateCustomDohUrl("http://dns.example/dns-query") != null)
+        assertTrue(DomainRuleMatcher.validateCustomDohUrl("not a url") != null)
+
+        val valid = ShieldConfig(
+            dohProvider = com.omnishield.app.core.DohProvider.CUSTOM,
+            customDohUrl = "https://dns.example:8443/custom?foo=1",
+            customDohBootstrapIp = "[2606:4700:4700::1111]"
+        ).resolveDohEndpoint()
+        assertTrue(valid != null)
+        assertEquals("dns.example", valid!!.host)
+        assertEquals(8443, valid.port)
+        assertEquals("/custom?foo=1", valid.path)
+        assertEquals("2606:4700:4700::1111", valid.bootstrapIp)
+
+        val invalidIp = ShieldConfig(
+            dohProvider = com.omnishield.app.core.DohProvider.CUSTOM,
+            customDohUrl = "https://dns.example/dns-query",
+            customDohBootstrapIp = ":::"
+        ).resolveDohEndpoint()
+        assertEquals(null, invalidIp)
     }
 }

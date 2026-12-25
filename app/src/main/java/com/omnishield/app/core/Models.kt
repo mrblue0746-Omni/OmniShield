@@ -170,6 +170,7 @@ data class ProxyStatsSnapshot(
     val bytesSent: Long = 0,
     val bytesReceived: Long = 0,
     val tlsSplitCount: Long = 0,
+    val dohTlsSplitCount: Long = 0,
     val httpBypassCount: Long = 0,
     val dohQueries: Long = 0,
     val dohCacheHits: Long = 0,
@@ -195,15 +196,72 @@ object DomainRuleMatcher {
         if (clean.isEmpty()) return false
         val withoutZone = clean.substringBefore('%')
         if (withoutZone.contains(':')) {
-            // IPv6 check: hex digits, colons, optional dots (IPv4-mapped IPv6)
-            return withoutZone.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+            return isValidIpv6(withoutZone)
         }
-        val parts = withoutZone.split('.')
+        return isValidIpv4(withoutZone)
+    }
+
+    private fun isValidIpv4(value: String): Boolean {
+        val parts = value.split('.')
         if (parts.size != 4) return false
         return parts.all { part ->
             part.length in 1..3 &&
                 part.all(Char::isDigit) &&
                 (part.toIntOrNull()?.let { it in 0..255 } == true)
+        }
+    }
+
+    private fun isValidIpv6(value: String): Boolean {
+        if (value.isEmpty() || value.contains(":::")) return false
+        val halves = value.split("::")
+        if (halves.size > 2) return false
+        val hasCompression = halves.size == 2
+
+        fun parseSide(side: String, allowTrailingIpv4: Boolean): Int? {
+            if (side.isEmpty()) return 0
+            val tokens = side.split(':')
+            var groups = 0
+            for (i in tokens.indices) {
+                val tok = tokens[i]
+                if (tok.isEmpty()) return null
+                if (tok.contains('.')) {
+                    if (!allowTrailingIpv4 || i != tokens.lastIndex || !isValidIpv4(tok)) return null
+                    groups += 2
+                } else {
+                    if (tok.length !in 1..4) return null
+                    if (!tok.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) return null
+                    groups += 1
+                }
+            }
+            return groups
+        }
+
+        val leftGroups = parseSide(halves[0], allowTrailingIpv4 = !hasCompression) ?: return false
+        val rightGroups = if (hasCompression) {
+            parseSide(halves[1], allowTrailingIpv4 = true) ?: return false
+        } else {
+            0
+        }
+        val total = leftGroups + rightGroups
+        return if (hasCompression) total < 8 else total == 8
+    }
+
+    fun validateCustomDohUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            val uri = URI(trimmed)
+            if (!uri.scheme.equals("https", ignoreCase = true)) {
+                "DoH URL must use https://"
+            } else if (uri.host.isNullOrBlank()) {
+                "DoH URL must include a valid hostname"
+            } else if (uri.port != -1 && uri.port !in 1..65535) {
+                "DoH URL port must be between 1 and 65535"
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            "Enter a valid HTTPS URL (e.g. https://dns.example/dns-query)"
         }
     }
 

@@ -65,11 +65,19 @@ object SelfTestRunner {
                 out.write(req.toByteArray(StandardCharsets.US_ASCII))
                 out.flush()
 
-                val response = readAll(tls.getInputStream(), 16_384)
+                val input = tls.getInputStream()
+                val headers = readHeader(input)
+                val isChunked = headers.lineSequence().any {
+                    val lower = it.lowercase()
+                    lower.startsWith("transfer-encoding:") && lower.contains("chunked")
+                }
+                val bodyBytes = if (isChunked) {
+                    DohResolver.readChunkedBody(input, maxBytes = 16_384)
+                } else {
+                    readAllBytes(input, 16_384)
+                }
+                val body = String(bodyBytes, StandardCharsets.UTF_8)
                 val latency = System.currentTimeMillis() - startMs
-                val separator = response.indexOf("\r\n\r\n")
-                val headers = if (separator >= 0) response.substring(0, separator) else response
-                val body = if (separator >= 0) response.substring(separator + 4) else ""
                 val status = headers.lineSequence().firstOrNull()
                     ?.split(' ')?.getOrNull(1)?.toIntOrNull()
 
@@ -141,7 +149,7 @@ object SelfTestRunner {
         return out.toString(StandardCharsets.US_ASCII.name())
     }
 
-    private fun readAll(input: InputStream, maxBytes: Int): String {
+    private fun readAllBytes(input: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream(1024)
         val buf = ByteArray(1024)
         while (out.size() < maxBytes) {
@@ -149,6 +157,6 @@ object SelfTestRunner {
             if (n == -1) break
             out.write(buf, 0, n)
         }
-        return out.toString(StandardCharsets.UTF_8.name())
+        return out.toByteArray()
     }
 }

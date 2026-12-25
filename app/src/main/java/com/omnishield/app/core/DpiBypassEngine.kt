@@ -96,8 +96,8 @@ object DpiBypassEngine {
                 }
             }
             BypassMode.TCP_CHUNK_SPLIT -> {
-                val isTls = TlsClientHelloParser.peekRecordTotalLength(data, 0, safeLen) != null
-                if (isTls) {
+                val isClientHello = isClientHelloRecord(data, safeLen)
+                if (isClientHello) {
                     writeChunked(out, data, safeLen, chunkSize, delayMs)
                     onTlsSplit()
                     true
@@ -116,8 +116,8 @@ object DpiBypassEngine {
                     onTlsSplit()
                     true
                 } else {
-                    val isTls = TlsClientHelloParser.peekRecordTotalLength(data, 0, safeLen) != null
-                    if (isTls) {
+                    val isClientHello = isClientHelloRecord(data, safeLen)
+                    if (isClientHello) {
                         writeChunked(out, data, safeLen, chunkSize, delayMs)
                         onTlsSplit()
                         true
@@ -129,6 +129,11 @@ object DpiBypassEngine {
                 }
             }
         }
+    }
+
+    private fun isClientHelloRecord(data: ByteArray, length: Int): Boolean {
+        val total = TlsClientHelloParser.peekRecordTotalLength(data, 0, length) ?: return false
+        return length >= 6 && total >= 6 && (data[5].toInt() and 0xFF) == 0x01
     }
 
     private fun writeChunked(

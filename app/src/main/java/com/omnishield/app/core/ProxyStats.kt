@@ -11,6 +11,7 @@ class ProxyStats(
     private val bytesSent = AtomicLong(0)
     private val bytesReceived = AtomicLong(0)
     private val tlsSplitCount = AtomicLong(0)
+    private val dohTlsSplitCount = AtomicLong(0)
     private val httpBypassCount = AtomicLong(0)
     private val dohQueries = AtomicLong(0)
     private val dohCacheHits = AtomicLong(0)
@@ -18,6 +19,7 @@ class ProxyStats(
     private val failedConnections = AtomicLong(0)
 
     private val logIdSeq = AtomicLong(1)
+    private val logVersion = AtomicLong(0)
     private val logLock = Any()
     private val logs = ArrayDeque<ConnectionLogEntry>(maxLogEntries)
 
@@ -43,6 +45,10 @@ class ProxyStats(
         tlsSplitCount.incrementAndGet()
     }
 
+    fun recordDohTlsSplit() {
+        dohTlsSplitCount.incrementAndGet()
+    }
+
     fun recordHttpBypass() {
         httpBypassCount.incrementAndGet()
     }
@@ -62,6 +68,8 @@ class ProxyStats(
     fun recordFailedConnection() {
         failedConnections.incrementAndGet()
     }
+
+    fun currentLogVersion(): Long = logVersion.get()
 
     fun log(
         enabled: Boolean,
@@ -90,6 +98,7 @@ class ProxyStats(
                 logs.removeFirst()
             }
             logs.addLast(entry)
+            logVersion.incrementAndGet()
         }
     }
 
@@ -99,6 +108,7 @@ class ProxyStats(
         bytesSent = bytesSent.get(),
         bytesReceived = bytesReceived.get(),
         tlsSplitCount = tlsSplitCount.get(),
+        dohTlsSplitCount = dohTlsSplitCount.get(),
         httpBypassCount = httpBypassCount.get(),
         dohQueries = dohQueries.get(),
         dohCacheHits = dohCacheHits.get(),
@@ -111,9 +121,19 @@ class ProxyStats(
         logs.toList().asReversed()
     }
 
+    /** Returns (version, entries) only when the log buffer has changed since [lastVersion]. */
+    fun logsSnapshotIfChanged(lastVersion: Long): Pair<Long, List<ConnectionLogEntry>>? {
+        val current = logVersion.get()
+        if (current == lastVersion) return null
+        return synchronized(logLock) {
+            logVersion.get() to logs.toList().asReversed()
+        }
+    }
+
     fun clearLogs() {
         synchronized(logLock) {
             logs.clear()
+            logVersion.incrementAndGet()
         }
     }
 
@@ -122,6 +142,7 @@ class ProxyStats(
         bytesSent.set(0)
         bytesReceived.set(0)
         tlsSplitCount.set(0)
+        dohTlsSplitCount.set(0)
         httpBypassCount.set(0)
         dohQueries.set(0)
         dohCacheHits.set(0)

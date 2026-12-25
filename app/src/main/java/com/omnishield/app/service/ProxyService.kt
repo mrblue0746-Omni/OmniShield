@@ -9,10 +9,19 @@ import com.omnishield.app.core.LogSeverity
 import com.omnishield.app.core.OperationMode
 import com.omnishield.app.core.SocketProtector
 import com.omnishield.app.data.ConfigStore
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class ProxyService : Service() {
     private lateinit var configStore: ConfigStore
+    @Volatile
     private var proxyServer: LocalProxyServer? = null
+    private val startingOrRunning = AtomicBoolean(false)
+    private val generation = AtomicLong(0)
+    private val startupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "omnishield-proxy-start").apply { isDaemon = true }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -34,10 +43,18 @@ class ProxyService : Service() {
         )
         ProxyNotificationHelper.startForegroundCompat(this, initialNotif)
 
-        if (proxyServer?.isRunning == true) {
+        if (!startingOrRunning.compareAndSet(false, true)) {
             return START_STICKY
         }
+        val myGen = generation.incrementAndGet()
 
+        startupExecutor.execute {
+            startProxyAsync(myGen, config)
+        }
+        return START_STICKY
+    }
+
+    private fun startProxyAsync(myGen: Long, config: com.omnishield.app.core.ShieldConfig) {
         try {
             val resolver = DohResolver(
                 configProvider = { configStore.current() },
@@ -51,7 +68,14 @@ class ProxyService : Service() {
                 stats = ShieldRuntime.stats
             )
             val port = server.start()
+
+            if (generation.get() != myGen) {
+                server.stop()
+                return
+            }
+
             proxyServer = server
+            ShieldRuntime.attachDohResolver(resolver)
 
             val endpoint = "${server.boundHost}:$port"
             ShieldRuntime.stats.log(
@@ -75,9 +99,11 @@ class ProxyService : Service() {
                 mode = OperationMode.LOCAL_PROXY,
                 boundHost = server.boundHost,
                 actualPort = port,
+                configSnapshot = config,
                 statusNote = if (config.allowLan) "LAN access enabled on $endpoint" else null
             )
         } catch (e: Exception) {
+            if (generation.get() != myGen) return
             val msg = e.message ?: e.javaClass.simpleName
             ShieldRuntime.stats.log(
                 enabled = config.enableConnectionLogs,
@@ -87,19 +113,19 @@ class ProxyService : Service() {
                 action = "Start Failed",
                 detail = msg
             )
+            startingOrRunning.set(false)
             ShieldRuntime.markStopped(this, error = "Failed to bind proxy: $msg")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
-
-        return START_STICKY
     }
 
     private fun stopProxyAndSelf(error: String? = null) {
-        val wasRunning = proxyServer?.isRunning == true
+        generation.incrementAndGet()
+        val wasActive = startingOrRunning.getAndSet(false) || proxyServer?.isRunning == true
         proxyServer?.stop()
         proxyServer = null
-        if (wasRunning) {
+        if (wasActive) {
             ShieldRuntime.stats.log(
                 enabled = configStore.current().enableConnectionLogs,
                 severity = LogSeverity.INFO,
@@ -115,8 +141,11 @@ class ProxyService : Service() {
     }
 
     override fun onDestroy() {
+        generation.incrementAndGet()
+        startingOrRunning.set(false)
         proxyServer?.stop()
         proxyServer = null
+        startupExecutor.shutdownNow()
         if (ShieldRuntime.state.value.activeMode == OperationMode.LOCAL_PROXY) {
             ShieldRuntime.markStopped(this)
         }

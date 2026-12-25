@@ -133,6 +133,17 @@ fun SetupGuideScreen(config: ShieldConfig) {
                     style = MaterialTheme.typography.labelMedium,
                     color = cs.onSurfaceVariant
                 )
+                if (config.allowLan) {
+                    val lanIp = androidx.compose.runtime.remember { findLocalLanIpv4() }
+                    if (lanIp != null) {
+                        val lanEndpoint = "$lanIp:${config.listenPort}"
+                        Spacer(Modifier.height(10.dp))
+                        CopyBox(label = "LAN Device Proxy (Wi-Fi)", value = lanEndpoint) {
+                            clipboard.setText(AnnotatedString(lanEndpoint))
+                            notify("Copied $lanEndpoint")
+                        }
+                    }
+                }
             }
         }
 
@@ -270,3 +281,17 @@ private fun LimitRow(positive: Boolean, text: String) {
         Text(text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
     }
 }
+
+private fun findLocalLanIpv4(): String? = runCatching {
+    val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return null
+    for (iface in interfaces) {
+        if (!iface.isUp || iface.isLoopback || iface.name.startsWith("tun")) continue
+        val addrs = iface.inetAddresses
+        for (addr in addrs) {
+            if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                return addr.hostAddress
+            }
+        }
+    }
+    null
+}.getOrNull()

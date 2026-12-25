@@ -32,6 +32,8 @@ import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,6 +46,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,7 +64,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.omnishield.app.core.LogSeverity
 import com.omnishield.app.core.OperationMode
 import com.omnishield.app.core.ThemePreset
 import com.omnishield.app.service.ShieldRuntime
@@ -75,6 +82,8 @@ import com.omnishield.app.ui.screens.SettingsScreen
 import com.omnishield.app.ui.screens.SetupGuideScreen
 import com.omnishield.app.ui.theme.LocalOmniColors
 import com.omnishield.app.ui.theme.OmniShieldTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class ShieldTab(val label: String, val icon: ImageVector) {
@@ -125,6 +134,7 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
     val cs = MaterialTheme.colorScheme
     val omni = LocalOmniColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -137,6 +147,23 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
     val appsLoading by vm.appsLoading.collectAsState()
 
     var activeTab by remember { mutableStateOf(ShieldTab.SHIELD) }
+
+    val alertCount = remember(logs) {
+        logs.count { it.severity == LogSeverity.ERROR || it.severity == LogSeverity.WARNING }
+    }
+
+    // Lifecycle-gated polling: refreshes immediately on resume, polls every 500ms only while active.
+    LaunchedEffect(lifecycleOwner, runtime.isRunning) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.refreshSnapshot()
+            if (runtime.isRunning) {
+                while (isActive) {
+                    delay(500)
+                    vm.refreshSnapshot()
+                }
+            }
+        }
+    }
 
     val notify: (String) -> Unit = remember(snackbarHostState, scope) {
         { message ->
@@ -202,6 +229,20 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
             } else {
                 startSelectedMode(mode)
             }
+        }
+    }
+
+    val restartShield: () -> Unit = {
+        val targetMode = runtime.activeMode ?: config.operationMode
+        scope.launch {
+            notify("Restarting OmniShield…")
+            ShieldRuntime.stopActiveService(context)
+            var waited = 0
+            while (ShieldRuntime.state.value.isRunning && waited < 3000) {
+                delay(100)
+                waited += 100
+            }
+            startSelectedMode(targetMode)
         }
     }
 
@@ -287,7 +328,24 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
                                 }
                                 activeTab = tab
                             },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            icon = {
+                                if (tab == ShieldTab.LOGS && alertCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = omni.accentAmber,
+                                                contentColor = cs.surfaceContainerLowest
+                                            ) {
+                                                Text(if (alertCount > 99) "99+" else "$alertCount")
+                                            }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            },
                             label = { Text(tab.label) }
                         )
                     }
@@ -307,6 +365,7 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
                             selfTest = selfTest,
                             onSelectMode = { mode -> vm.setOperationMode(mode) },
                             onToggleShield = toggleShield,
+                            onRestartShield = restartShield,
                             onRunSelfTest = {
                                 vm.runSelfTest { res ->
                                     notify(if (res.success) "Self-test passed (${res.latencyMs} ms)" else res.summary)

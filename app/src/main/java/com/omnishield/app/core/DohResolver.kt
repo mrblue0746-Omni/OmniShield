@@ -19,13 +19,27 @@ data class ResolvedHost(
     val source: String
 )
 
+fun interface DohTransport {
+    @Throws(IOException::class)
+    fun exchange(
+        queryBytes: ByteArray,
+        endpoint: DohEndpoint,
+        targetIp: String,
+        bypassMode: BypassMode,
+        chunkSize: Int,
+        chunkDelayMs: Int
+    ): ByteArray?
+}
+
 class DohResolver(
     private val configProvider: () -> ShieldConfig,
     private val socketProtector: SocketProtector,
     private val stats: ProxyStats,
     private val systemDnsLookup: (String) -> List<InetAddress> = { host ->
         InetAddress.getAllByName(host).toList()
-    }
+    },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    transport: DohTransport? = null
 ) {
     private data class CacheEntry(
         val responseBytes: ByteArray,
@@ -33,7 +47,12 @@ class DohResolver(
     )
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
-    private val sslSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+    private val sslSocketFactory: SSLSocketFactory by lazy {
+        SSLSocketFactory.getDefault() as SSLSocketFactory
+    }
+    private val dohTransport: DohTransport = transport ?: DohTransport { q, ep, ip, mode, cs, cd ->
+        executeDohPost(q, ep, ip, mode, cs, cd)
+    }
 
     fun clearCache() {
         cache.clear()
@@ -42,9 +61,7 @@ class DohResolver(
     fun isIpLiteral(host: String): Boolean = DomainRuleMatcher.isIpLiteral(host)
 
     @Throws(UnknownHostException::class)
-    fun resolveHost(host: String): InetAddress {
-        return resolveHostWithSource(host).addresses.first()
-    }
+    fun resolveHost(host: String): InetAddress = resolveHostWithSource(host).addresses.first()
 
     @Throws(UnknownHostException::class)
     fun resolveHostWithSource(host: String): ResolvedHost {
@@ -69,20 +86,15 @@ class DohResolver(
             } else {
                 listOf(DnsPacketHelper.TYPE_AAAA, DnsPacketHelper.TYPE_A)
             }
-            var usedCache = false
             for (qType in types) {
                 val queryBytes = DnsPacketHelper.buildDnsQuery(cleanHost, qType)
                 val lookup = resolveWireWithSource(queryBytes, config, endpoint)
                 if (lookup != null) {
-                    if (lookup.fromCache) usedCache = true
                     val addrs = DnsPacketHelper.extractAddresses(lookup.bytes, qType)
                     if (addrs.isNotEmpty()) {
                         return ResolvedHost(addrs, if (lookup.fromCache) "Cache" else "DoH")
                     }
                 }
-            }
-            if (usedCache) {
-                // Retry fallback ignored if cache had empty answer
             }
         } else {
             stats.recordDohError()
@@ -153,9 +165,9 @@ class DohResolver(
             null
         }
 
+        val now = clockMs()
         if (cacheKey != null) {
             val cached = cache[cacheKey]
-            val now = System.currentTimeMillis()
             if (cached != null && now < cached.expiresAtMs) {
                 stats.recordDohCacheHit()
                 return WireLookupResult(cached.responseBytes, fromCache = true)
@@ -171,31 +183,48 @@ class DohResolver(
             }
         }
 
-        var lastError: Exception? = null
+        // Respect the user's selected anti-DPI bypass mode for DoH ClientHello splitting.
+        val effectiveDohBypassMode = if (config.splitDohSni) config.bypassMode else BypassMode.NONE
+
+        var lastError: String? = null
         for (targetIp in candidates) {
             stats.recordDohQuery()
             try {
-                val response = executeDohPost(
+                val response = dohTransport.exchange(
                     queryBytes = queryBytes,
                     endpoint = endpoint,
                     targetIp = targetIp,
-                    splitDohSni = config.splitDohSni,
+                    bypassMode = effectiveDohBypassMode,
                     chunkSize = config.tcpChunkSize,
                     chunkDelayMs = config.chunkDelayMs
                 )
                 if (response != null && response.size >= 12) {
-                    if (cacheKey != null) {
-                        val ttlSec = DnsPacketHelper.extractMinTtl(response, defaultTtl = 60)
-                        trimCacheIfNeeded()
-                        cache[cacheKey] = CacheEntry(
-                            responseBytes = response.copyOf(),
-                            expiresAtMs = System.currentTimeMillis() + ttlSec * 1000L
-                        )
+                    val isResponse = (response[2].toInt() and 0x80) != 0
+                    val rcode = response[3].toInt() and 0x0F
+                    if (isResponse && (rcode == RCODE_NOERROR || rcode == RCODE_NXDOMAIN)) {
+                        if (cacheKey != null) {
+                            val ttlSec = DnsPacketHelper.extractMinTtl(response, defaultTtl = 60)
+                            trimCacheIfNeeded(clockMs())
+                            cache[cacheKey] = CacheEntry(
+                                responseBytes = response.copyOf(),
+                                expiresAtMs = clockMs() + ttlSec * 1000L
+                            )
+                        }
+                        return WireLookupResult(response, fromCache = false)
+                    } else {
+                        lastError = if (!isResponse) {
+                            "Invalid DNS response (QR=0)"
+                        } else {
+                            "DNS error RCODE=$rcode from $targetIp"
+                        }
+                        stats.recordDohError()
                     }
-                    return WireLookupResult(response, fromCache = false)
+                } else {
+                    lastError = "Empty or truncated DoH response from $targetIp"
+                    stats.recordDohError()
                 }
             } catch (e: Exception) {
-                lastError = e
+                lastError = e.message ?: e.javaClass.simpleName
                 stats.recordDohError()
             }
         }
@@ -208,7 +237,7 @@ class DohResolver(
                 target = question?.domain ?: endpoint.host,
                 action = "DoH Error",
                 dnsSource = endpoint.providerName,
-                detail = lastError.message ?: lastError.javaClass.simpleName
+                detail = lastError
             )
         }
         return null
@@ -219,24 +248,27 @@ class DohResolver(
         queryBytes: ByteArray,
         endpoint: DohEndpoint,
         targetIp: String,
-        splitDohSni: Boolean,
+        bypassMode: BypassMode,
         chunkSize: Int,
         chunkDelayMs: Int
-    ): ByteArray? {
+    ): ByteArray {
         val rawSocket = Socket()
         try {
             socketProtector.protect(rawSocket)
             rawSocket.tcpNoDelay = true
             rawSocket.soTimeout = ShieldConfig.CONNECT_TIMEOUT_MS
-            rawSocket.connect(InetSocketAddress(InetAddress.getByName(targetIp), endpoint.port), ShieldConfig.CONNECT_TIMEOUT_MS)
+            rawSocket.connect(
+                InetSocketAddress(InetAddress.getByName(targetIp), endpoint.port),
+                ShieldConfig.CONNECT_TIMEOUT_MS
+            )
 
-            val transportSocket: Socket = if (splitDohSni) {
+            val transportSocket: Socket = if (bypassMode != BypassMode.NONE) {
                 FragmentingSocket(
                     delegate = rawSocket,
-                    bypassMode = BypassMode.TLS_RECORD_AND_TCP_SPLIT,
+                    bypassMode = bypassMode,
                     tcpChunkSize = chunkSize,
                     chunkDelayMs = chunkDelayMs,
-                    onTlsSplit = { stats.recordTlsSplit() }
+                    onTlsSplit = { stats.recordDohTlsSplit() }
                 )
             } else {
                 rawSocket
@@ -280,115 +312,134 @@ class DohResolver(
         }
     }
 
-    private fun readHttpResponseBody(input: InputStream): ByteArray {
-        val headerBuf = ByteArrayOutputStream(512)
-        var state = 0
-        while (headerBuf.size() < 16_384) {
-            val b = input.read()
-            if (b == -1) throw IOException("Unexpected EOF while reading DoH headers")
-            headerBuf.write(b)
-            state = when (state) {
-                0 -> if (b == '\r'.code) 1 else 0
-                1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
-                2 -> if (b == '\r'.code) 3 else 0
-                3 -> if (b == '\n'.code) break else if (b == '\r'.code) 1 else 0
-                else -> 0
+    private fun trimCacheIfNeeded(nowMs: Long) {
+        if (cache.size < MAX_CACHE_ENTRIES) return
+        cache.entries.removeIf { nowMs >= it.value.expiresAtMs }
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            val evictKeys = cache.entries
+                .sortedBy { it.value.expiresAtMs }
+                .take(CACHE_EVICT_BATCH)
+                .map { it.key }
+            evictKeys.forEach { cache.remove(it) }
+        }
+    }
+
+    companion object {
+        private const val RCODE_NOERROR = 0
+        private const val RCODE_NXDOMAIN = 3
+        private const val MAX_HEADER_BYTES = 16_384
+        private const val MAX_BODY_BYTES = 65_536
+        const val MAX_CACHE_ENTRIES = 2_000
+        private const val CACHE_EVICT_BATCH = 500
+
+        internal fun readHttpResponseBody(input: InputStream): ByteArray {
+            val headerBuf = ByteArrayOutputStream(512)
+            var state = 0
+            while (headerBuf.size() < MAX_HEADER_BYTES) {
+                val b = input.read()
+                if (b == -1) throw IOException("Unexpected EOF while reading DoH headers")
+                headerBuf.write(b)
+                state = when (state) {
+                    0 -> if (b == '\r'.code) 1 else 0
+                    1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                    2 -> if (b == '\r'.code) 3 else 0
+                    3 -> if (b == '\n'.code) break else if (b == '\r'.code) 1 else 0
+                    else -> 0
+                }
+            }
+
+            val headerText = headerBuf.toString(StandardCharsets.US_ASCII.name())
+            val lines = headerText.split("\r\n")
+            val statusLine = lines.firstOrNull() ?: throw IOException("Empty DoH HTTP response")
+            val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+                ?: throw IOException("Invalid DoH status line: $statusLine")
+            if (statusCode != 200) {
+                throw IOException("DoH returned HTTP $statusCode")
+            }
+
+            var contentLength: Int? = null
+            var isChunked = false
+            for (i in 1 until lines.size) {
+                val line = lines[i]
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val name = line.substring(0, colon).trim().lowercase()
+                val value = line.substring(colon + 1).trim()
+                if (name == "content-length") {
+                    contentLength = value.toIntOrNull()
+                } else if (name == "transfer-encoding" && value.lowercase().contains("chunked")) {
+                    isChunked = true
+                }
+            }
+
+            return when {
+                isChunked -> readChunkedBody(input)
+                contentLength != null -> {
+                    if (contentLength > MAX_BODY_BYTES || contentLength < 0) {
+                        throw IOException("DoH Content-Length out of bounds: $contentLength")
+                    }
+                    readFixedBody(input, contentLength)
+                }
+                else -> readToEof(input, MAX_BODY_BYTES)
             }
         }
 
-        val headerText = headerBuf.toString(StandardCharsets.US_ASCII.name())
-        val lines = headerText.split("\r\n")
-        val statusLine = lines.firstOrNull() ?: throw IOException("Empty DoH HTTP response")
-        val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
-            ?: throw IOException("Invalid DoH status line: $statusLine")
-        if (statusCode != 200) {
-            throw IOException("DoH returned HTTP $statusCode")
-        }
-
-        var contentLength: Int? = null
-        var isChunked = false
-        for (i in 1 until lines.size) {
-            val line = lines[i]
-            val colon = line.indexOf(':')
-            if (colon <= 0) continue
-            val name = line.substring(0, colon).trim().lowercase()
-            val value = line.substring(colon + 1).trim()
-            if (name == "content-length") {
-                contentLength = value.toIntOrNull()
-            } else if (name == "transfer-encoding" && value.lowercase().contains("chunked")) {
-                isChunked = true
+        private fun readFixedBody(input: InputStream, length: Int): ByteArray {
+            val out = ByteArray(length)
+            var offset = 0
+            while (offset < length) {
+                val read = input.read(out, offset, length - offset)
+                if (read == -1) break
+                offset += read
             }
+            return if (offset == length) out else out.copyOf(offset)
         }
 
-        return when {
-            isChunked -> readChunkedBody(input)
-            contentLength != null -> readFixedBody(input, contentLength.coerceAtMost(65_536))
-            else -> readToEof(input, 65_536)
-        }
-    }
-
-    private fun readFixedBody(input: InputStream, length: Int): ByteArray {
-        val out = ByteArray(length)
-        var offset = 0
-        while (offset < length) {
-            val read = input.read(out, offset, length - offset)
-            if (read == -1) break
-            offset += read
-        }
-        return if (offset == length) out else out.copyOf(offset)
-    }
-
-    private fun readToEof(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream(512)
-        val buf = ByteArray(1024)
-        while (out.size() < maxBytes) {
-            val read = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
-            if (read == -1) break
-            out.write(buf, 0, read)
-        }
-        return out.toByteArray()
-    }
-
-    private fun readChunkedBody(input: InputStream): ByteArray {
-        val out = ByteArrayOutputStream(512)
-        while (out.size() < 65_536) {
-            val line = readAsciiLine(input) ?: break
-            val sizeHex = line.substringBefore(';').trim()
-            val chunkSize = sizeHex.toIntOrNull(16) ?: throw IOException("Invalid chunk size: $sizeHex")
-            if (chunkSize == 0) break
-            var remaining = chunkSize
-            val buf = ByteArray(minOf(remaining, 4096))
-            while (remaining > 0) {
-                val read = input.read(buf, 0, minOf(buf.size, remaining))
-                if (read == -1) throw IOException("Unexpected EOF in DoH chunk")
+        private fun readToEof(input: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream(512)
+            val buf = ByteArray(1024)
+            while (out.size() < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                if (read == -1) break
                 out.write(buf, 0, read)
-                remaining -= read
             }
-            // consume trailing CRLF
-            val cr = input.read()
-            if (cr == '\r'.code) input.read()
+            return out.toByteArray()
         }
-        return out.toByteArray()
-    }
 
-    private fun readAsciiLine(input: InputStream): String? {
-        val sb = StringBuilder()
-        while (sb.length < 256) {
-            val b = input.read()
-            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
-            if (b == '\n'.code) return sb.toString().trimEnd('\r')
-            sb.append(b.toChar())
+        internal fun readChunkedBody(input: InputStream, maxBytes: Int = MAX_BODY_BYTES): ByteArray {
+            val out = ByteArrayOutputStream(512)
+            while (true) {
+                val line = readAsciiLine(input) ?: break
+                val sizeHex = line.substringBefore(';').trim()
+                val chunkSize = sizeHex.toIntOrNull(16) ?: throw IOException("Invalid chunk size: $sizeHex")
+                if (chunkSize < 0) throw IOException("Negative chunk size: $chunkSize")
+                if (chunkSize == 0) break
+                if (out.size() + chunkSize > maxBytes) {
+                    throw IOException("DoH chunked body exceeds $maxBytes bytes")
+                }
+                var remaining = chunkSize
+                val buf = ByteArray(minOf(remaining, 4096))
+                while (remaining > 0) {
+                    val read = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (read == -1) throw IOException("Unexpected EOF in DoH chunk")
+                    out.write(buf, 0, read)
+                    remaining -= read
+                }
+                val cr = input.read()
+                if (cr == '\r'.code) input.read()
+            }
+            return out.toByteArray()
         }
-        return sb.toString()
-    }
 
-    private fun trimCacheIfNeeded() {
-        if (cache.size < 2000) return
-        val now = System.currentTimeMillis()
-        cache.entries.removeIf { now >= it.value.expiresAtMs }
-        if (cache.size >= 2000) {
-            val keys = cache.keys.take(500)
-            keys.forEach { cache.remove(it) }
+        private fun readAsciiLine(input: InputStream): String? {
+            val sb = StringBuilder()
+            while (sb.length < 256) {
+                val b = input.read()
+                if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+                if (b == '\n'.code) return sb.toString().trimEnd('\r')
+                sb.append(b.toChar())
+            }
+            return sb.toString()
         }
     }
 }

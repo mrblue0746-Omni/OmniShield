@@ -3,6 +3,7 @@ package com.omnishield.app.ui.components
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -53,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -64,6 +67,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.omnishield.app.core.ThemePreset
 import com.omnishield.app.ui.theme.LocalOmniColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -524,15 +529,32 @@ fun InstalledAppPickerDialog(
     }
 }
 
+private val appIconCache = object : LruCache<String, ImageBitmap>(120) {}
+
+private val clockFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+}
+
 @Composable
 private fun AppIconThumb(app: InstalledAppInfo) {
     val cs = MaterialTheme.colorScheme
-    val bitmap = remember(app.packageName) {
-        runCatching { app.icon?.let(::drawableToBitmap)?.asImageBitmap() }.getOrNull()
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = appIconCache.get(app.packageName),
+        key1 = app.packageName
+    ) {
+        if (value == null && app.icon != null) {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching { drawableToBitmap(app.icon).asImageBitmap() }.getOrNull()
+            }
+            if (decoded != null) {
+                appIconCache.put(app.packageName, decoded)
+            }
+            value = decoded
+        }
     }
     if (bitmap != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = bitmap!!,
             contentDescription = app.label,
             modifier = Modifier
                 .size(36.dp)
@@ -574,7 +596,5 @@ fun formatBytes(bytes: Long): String {
     return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }
 
-fun formatTimestamp(tsMs: Long): String {
-    val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    return fmt.format(Date(tsMs))
-}
+fun formatTimestamp(tsMs: Long): String =
+    clockFormatter.get()!!.format(Date(tsMs))

@@ -94,4 +94,19 @@ class DnsPacketHelperTest {
         )
         assertTrue(DnsPacketHelper.extractMinTtl(resp) >= 30)
     }
+
+    @Test
+    fun parseIpv4UdpDnsQueryRejectsFragmentedPacket() {
+        val raw = DnsPacketHelper.buildIpv4UdpPacket(
+            srcIp = byteArrayOf(10, 111, 222.toByte(), 1),
+            dstIp = byteArrayOf(10, 111, 222.toByte(), 2),
+            srcPort = 54321,
+            dstPort = 53,
+            payload = DnsPacketHelper.buildDnsQuery("frag.example", DnsPacketHelper.TYPE_A)
+        )
+        // Set More Fragments (MF) bit (0x2000)
+        raw[6] = 0x20
+        raw[7] = 0x00
+        assertNull(DnsPacketHelper.parseIpv4UdpDnsQuery(raw))
+    }
 }

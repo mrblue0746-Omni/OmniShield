@@ -96,6 +96,9 @@ object DnsPacketHelper {
         val totalLen = readUint16(packet, 2)
         if (totalLen < ihl + 8 || totalLen > safeLen) return null
 
+        val flagsAndOffset = readUint16(packet, 6)
+        if ((flagsAndOffset and 0x3FFF) != 0) return null
+
         val protocol = packet[9].toInt() and 0xFF
         if (protocol != PROTO_UDP) return null
 

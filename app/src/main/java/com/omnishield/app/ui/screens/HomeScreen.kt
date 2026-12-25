@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -64,6 +63,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +92,7 @@ fun HomeScreen(
     selfTest: SelfTestUiState,
     onSelectMode: (OperationMode) -> Unit,
     onToggleShield: () -> Unit,
+    onRestartShield: () -> Unit,
     onRunSelfTest: () -> Unit,
     onResetStats: () -> Unit
 ) {
@@ -99,6 +104,7 @@ fun HomeScreen(
     val hapticsEnabled = LocalHapticsEnabled.current
 
     val isRunning = runtime.isRunning
+    val needsRestart = runtime.needsRestart(config)
     val activeMode = runtime.activeMode ?: config.operationMode
     val endpointText = if (isRunning) runtime.endpointLabel else "${config.listenHost}:${config.listenPort}"
 
@@ -181,6 +187,11 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(104.dp)
                                 .clip(CircleShape)
+                                .semantics {
+                                    role = Role.Button
+                                    stateDescription = if (isRunning) "Active (${activeMode.shortLabel})" else "Off"
+                                    contentDescription = if (isRunning) "Stop OmniShield" else "Start OmniShield"
+                                }
                                 .clickable {
                                     if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onToggleShield()
@@ -197,7 +208,7 @@ fun HomeScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.PowerSettingsNew,
-                                    contentDescription = if (isRunning) "Stop OmniShield" else "Start OmniShield",
+                                    contentDescription = null,
                                     tint = if (isRunning) Color(0xFF04261B) else cs.onSurface,
                                     modifier = Modifier.size(44.dp)
                                 )
@@ -247,6 +258,40 @@ fun HomeScreen(
                             text = if (isRunning) "Stop Shield" else "Start ${config.operationMode.shortLabel}",
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+            }
+        }
+
+        // Restart-required banner when network or VPN app rules change while active
+        item {
+            AnimatedVisibility(visible = needsRestart) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = omni.accentAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, omni.accentAmber.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = omni.accentAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "Restart required to apply updated port, LAN, or app rules.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(onClick = onRestartShield) {
+                            Text("Restart")
+                        }
                     }
                 }
             }
@@ -370,7 +415,10 @@ fun HomeScreen(
                     if (config.allowLan && (!isRunning || runtime.activeMode == OperationMode.LOCAL_PROXY)) {
                         PillBadge("LAN OPEN", tint = omni.accentAmber)
                     } else {
-                        PillBadge(if (isRunning) "LIVE" else "READY", tint = if (isRunning) omni.accentEmerald else cs.onSurfaceVariant)
+                        PillBadge(
+                            if (isRunning) "LIVE" else "READY",
+                            tint = if (isRunning) omni.accentEmerald else cs.onSurfaceVariant
+                        )
                     }
                 }
             ) {
@@ -537,7 +585,7 @@ fun HomeScreen(
                             label = "TLS SPLITS",
                             value = s.tlsSplitCount.toString(),
                             accent = omni.accentViolet,
-                            detail = "${s.httpBypassCount} HTTP Host",
+                            detail = "${s.httpBypassCount} HTTP · ${s.dohTlsSplitCount} DoH",
                             modifier = Modifier.weight(1f)
                         )
                         MetricCard(
