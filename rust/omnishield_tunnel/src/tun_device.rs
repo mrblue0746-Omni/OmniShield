@@ -13,7 +13,9 @@ pub struct TunDevice {
 }
 
 impl TunDevice {
-    pub fn from_dup(raw_fd: RawFd) -> io::Result<Self> {
+    /// Synchronously duplicates `raw_fd` and sets `O_NONBLOCK`. Safe to call
+    /// outside a Tokio runtime while Kotlin's `ParcelFileDescriptor` is alive.
+    pub fn dup_nonblocking_fd(raw_fd: RawFd) -> io::Result<OwnedFd> {
         let dup_fd = unsafe { libc::dup(raw_fd) };
         if dup_fd < 0 {
             return Err(io::Error::last_os_error());
@@ -28,6 +30,12 @@ impl TunDevice {
             return Err(io::Error::last_os_error());
         }
 
+        Ok(owned)
+    }
+
+    /// Registers an already duplicated non-blocking fd with the current Tokio
+    /// reactor. MUST be called from within a Tokio runtime context.
+    pub fn from_owned(owned: OwnedFd) -> io::Result<Self> {
         // Safety: `owned` was freshly duplicated and is exclusively owned by this AsyncFd until drop.
         let inner = unsafe { AsyncFd::register(owned)? };
         Ok(Self { inner })

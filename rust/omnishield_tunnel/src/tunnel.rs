@@ -51,8 +51,9 @@ pub fn start_tunnel(
     // Stop any previous session non-blockingly before replacing.
     stop_tunnel();
 
-    let tun_device = TunDevice::from_dup(tun_fd)?;
+    let owned_tun_fd = TunDevice::dup_nonblocking_fd(tun_fd)?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<io::Result<()>>(1);
     let running = Arc::new(AtomicBool::new(true));
     let running_flag = running.clone();
     let proxy_addr: SocketAddr = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -68,13 +69,24 @@ pub fn start_tunnel(
                 .build()
             {
                 Ok(rt) => rt,
-                Err(_) => {
+                Err(e) => {
                     running_flag.store(false, Ordering::Release);
+                    let _ = ready_tx.send(Err(e));
                     return;
                 }
             };
 
             rt.block_on(async move {
+                // AsyncFd::register must execute inside an active Tokio reactor.
+                let tun_device = match TunDevice::from_owned(owned_tun_fd) {
+                    Ok(dev) => dev,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+
                 run_loop(
                     tun_device,
                     proxy_addr,
@@ -88,6 +100,17 @@ pub fn start_tunnel(
 
             running_flag.store(false, Ordering::Release);
         })?;
+
+    match ready_rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Tunnel worker exited before initializing Tokio runtime",
+            ));
+        }
+    }
 
     if let Ok(mut guard) = ACTIVE_TUNNEL.lock() {
         *guard = Some(TunnelState {
@@ -278,5 +301,38 @@ async fn handle_relay_udp(
                 _ => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoopCallbacks;
+
+    impl TunnelCallbacks for NoopCallbacks {
+        fn protect_socket(&self, _fd: RawFd) -> bool {
+            true
+        }
+
+        fn resolve_dns(&self, _query: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn start_and_stop_from_non_tokio_thread() {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, fds.as_mut_ptr()) },
+            0
+        );
+        let res = start_tunnel(fds[0], 10808, true, 1500, Arc::new(NoopCallbacks));
+        stop_tunnel();
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        assert!(res.is_ok(), "start_tunnel failed: {res:?}");
     }
 }
