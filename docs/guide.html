@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Setup Guide — OmniShield</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./favicon.svg" alt="" width="30" height="30">
+        <span>OmniShield</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./">Home</a>
+        <a href="./guide.html" class="active">Setup Guide</a>
+        <a href="./privacy.html">Privacy</a>
+      </nav>
+      <div class="header-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch theme">☀</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container doc-article">
+    <section>
+      <h1>Setup Guide</h1>
+      <p class="hero-lead">Quick configuration steps for VPN Mode, Wi-Fi manual proxy, SOCKS5 clients, and DoH resolvers.</p>
+
+      <h2>1. VPN Mode (Default &amp; Recommended)</h2>
+      <ul>
+        <li>Open the <strong>Shield</strong> tab, ensure <strong>VPN Mode (DoH + Proxy)</strong> is selected, and tap <strong>Start</strong>.</li>
+        <li>Approve Android's local VPN dialog. OmniShield creates a loopback TUN interface (<code>10.111.222.1/32</code>) with DNS routed to <code>10.111.222.2/32</code>.</li>
+        <li>On Android 10+ (API 29+), proxy-aware apps automatically route HTTP/HTTPS traffic through <code>127.0.0.1:10808</code>.</li>
+      </ul>
+
+      <h2>2. Local Proxy &amp; Wi-Fi Manual Proxy</h2>
+      <ul>
+        <li>Switch to <strong>Local Proxy</strong> mode on the <strong>Shield</strong> tab and start the service.</li>
+        <li>Go to <strong>Setup</strong> &rarr; <strong>Open Wi-Fi Settings</strong>, edit your Wi-Fi network, and set Proxy to <strong>Manual</strong>.</li>
+        <li>Enter Hostname <code>127.0.0.1</code> and Port <code>10808</code> (or your custom port from <strong>Bypass</strong>).</li>
+      </ul>
+
+      <h2>3. SOCKS5 Clients</h2>
+      <p>OmniShield auto-detects SOCKS5 (<code>0x05</code>) and HTTP/HTTPS on the same port. Enable "Proxy DNS when using SOCKS v5" in your browser or app so DNS queries use DoH.</p>
+
+      <h2>4. Self-Test</h2>
+      <p>While OmniShield is running, tap <strong>Test</strong> on the <strong>Shield</strong> tab to probe <code>https://www.cloudflare.com/cdn-cgi/trace</code> through the local proxy and inspect HTTP status, latency, and TLS version.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Copyright &copy; 2026 mrblue0746-Omni · MIT License</span>
+      <div class="footer-links">
+        <a href="./">Home</a>
+        <a href="./privacy.html">Privacy</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+# Gradle & Android build artifacts
+*.iml
+.gradle/
+.kotlin/
+build/
+app/build/
+out/
+local.properties
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Signing keys & secrets (never commit!)
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+google-services.json
+.env
+.env.*

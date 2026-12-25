@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OmniShield — On-Device Anti-DPI &amp; DoH for Android</title>
+  <meta name="description" content="Open-source Android anti-DPI proxy and encrypted DNS-over-HTTPS app built with Kotlin, Jetpack Compose, and Material 3. Zero ads, zero telemetry, zero remote servers.">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./favicon.svg" alt="" width="30" height="30">
+        <span>OmniShield</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#limits">Honest Limits</a>
+        <a href="./guide.html">Setup Guide</a>
+        <a href="./privacy.html">Privacy</a>
+      </nav>
+      <div class="header-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch theme">☀</button>
+        <a class="btn btn-primary btn-sm" data-download-apk href="https://github.com/mrblue0746-Omni/OmniShield/releases/latest">Download APK</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow">Open-Source · On-Device · MIT Licensed</span>
+          <h1>Bypass DNS poisoning &amp; SNI inspection without a remote VPN.</h1>
+          <p class="hero-lead">
+            OmniShield runs an encrypted RFC 8484 DoH resolver and dual-protocol HTTP/HTTPS + SOCKS5 anti-DPI proxy directly on your Android phone. Zero ads, zero telemetry, zero native NDK dependencies.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" data-download-apk href="https://github.com/mrblue0746-Omni/OmniShield/releases/latest">Download <span data-release-version>v1.0.0</span> APK</a>
+            <a class="btn btn-secondary" href="https://github.com/mrblue0746-Omni/OmniShield" target="_blank" rel="noopener">View Source</a>
+          </div>
+          <div class="release-meta">
+            <span>Version <strong data-release-version>v1.0.0</strong></span>
+            <span>Updated <strong data-release-date>Dec 25, 2026</strong></span>
+            <span>Android <strong>7.0+ (API 24+)</strong></span>
+            <span>License <strong>MIT</strong></span>
+          </div>
+        </div>
+
+        <div class="demo-card" aria-label="Interactive SNI Split preview">
+          <div class="demo-title">
+            <span>Live Split-Record Preview</span>
+            <span class="badge">TLS 1.0–1.3</span>
+          </div>
+          <input id="sni-preview-input" class="demo-input" type="text" value="example.org" aria-label="Domain to preview">
+          <div class="packet-box">
+            <div class="packet-label">HTTPS ClientHello (SNI Split)</div>
+            <div class="packet-row">
+              <span class="seg-1" id="sni-part-1">TLS Record 1: ...examp</span>
+              <span class="seg-2" id="sni-part-2">TLS Record 2: le.org...</span>
+            </div>
+          </div>
+          <div class="packet-box" style="margin-bottom:0">
+            <div class="packet-label">Plain HTTP Request</div>
+            <div class="packet-row">
+              <span class="seg-http" id="http-host-preview">hOsT: example.org</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <h2>Core Capabilities</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>VPN Mode (DoH + Proxy)</h3>
+            <p>Local Android VpnService intercepts IPv4/UDP DNS over TUN, resolves via DoH, protects outbound sockets, and configures Android 10+ HTTP proxy automatically.</p>
+          </div>
+          <div class="card">
+            <h3>Dual-Protocol Local Proxy</h3>
+            <p>Auto-detects SOCKS5 (RFC 1928) and HTTP/HTTPS on a single port (default <code>127.0.0.1:10808</code>) with optional LAN binding and timeouts.</p>
+          </div>
+          <div class="card">
+            <h3>Anti-DPI Engine</h3>
+            <p>Splits TLS ClientHello into 2 RFC-compliant records inside SNI, writes small <code>TCP_NODELAY</code> chunks, and obfuscates plain HTTP <code>Host:</code> headers.</p>
+          </div>
+          <div class="card">
+            <h3>Bootstrap-IP DoH</h3>
+            <p>Presets for Cloudflare, Google, Quad9, AdGuard, and Custom URLs connect directly to IP literals with SNI verification and TTL-bounded caching.</p>
+          </div>
+          <div class="card">
+            <h3>Per-App &amp; Domain Rules</h3>
+            <p>Exclude or include domains with <code>*.</code> wildcards and choose per-app VPN split tunneling with automatic self-exclusion.</p>
+          </div>
+          <div class="card">
+            <h3>5 Material 3 Themes</h3>
+            <p>Obsidian, AMOLED, Midnight, Paper Light, and Dynamic Material You matching OmniCalc, plus in-memory logs and inline self-test.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="limits">
+      <div class="container">
+        <h2>Honest Practical Limits</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3 class="limit-ok">What OmniShield Does</h3>
+            <p>Bypasses DNS poisoning via encrypted DoH, defeats SNI-based TLS inspection through record/TCP fragmentation, and evades naive plain HTTP Host-header DPI.</p>
+          </div>
+          <div class="card">
+            <h3 class="limit-no">What OmniShield Does Not Do</h3>
+            <p>Does not bypass server IP-based blocking and does not hide your public IP address, destination IPs, or traffic volume from your ISP or websites.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Copyright &copy; 2026 mrblue0746-Omni · MIT License</span>
+      <div class="footer-links">
+        <a href="./guide.html">Setup Guide</a>
+        <a href="./privacy.html">Privacy</a>
+        <a href="https://github.com/mrblue0746-Omni/OmniShield" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js"></script>
+</body>
+</html>

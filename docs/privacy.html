@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — OmniShield</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./favicon.svg" alt="" width="30" height="30">
+        <span>OmniShield</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./">Home</a>
+        <a href="./guide.html">Setup Guide</a>
+        <a href="./privacy.html" class="active">Privacy</a>
+      </nav>
+      <div class="header-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch theme">☀</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container doc-article">
+    <section>
+      <h1>Privacy Policy</h1>
+      <p class="hero-lead">Last updated: December 25, 2026</p>
+
+      <h2>On-Device Only</h2>
+      <ul>
+        <li>OmniShield contains <strong>zero ads</strong>, <strong>zero analytics</strong>, <strong>zero crash-reporting SDKs</strong>, and <strong>zero developer-operated backend servers</strong>.</li>
+        <li>All proxy routing, TLS fragmentation, HTTP Host obfuscation, and traffic counters happen strictly on your device.</li>
+        <li>Connection logs (up to 250 entries) live exclusively in volatile memory (RAM), can be disabled or cleared at any time, and are never written to disk or transmitted anywhere.</li>
+      </ul>
+
+      <h2>Network Requests</h2>
+      <ul>
+        <li><strong>Encrypted DNS (DoH):</strong> When enabled, DNS queries are sent directly to your chosen DoH provider (Cloudflare, Google, Quad9, AdGuard, or your custom URL).</li>
+        <li><strong>Self-Test:</strong> Only when you explicitly tap <strong>Test</strong> does OmniShield probe <code>https://www.cloudflare.com/cdn-cgi/trace</code> through the local proxy.</li>
+      </ul>
+
+      <h2>Permissions</h2>
+      <ul>
+        <li><code>BIND_VPN_SERVICE</code>: Creates a local on-device TUN interface for DoH DNS and optional Android 10+ HTTP proxy routing.</li>
+        <li><code>QUERY_ALL_PACKAGES</code>: Used solely to populate the on-device per-app VPN split-tunneling picker.</li>
+        <li><code>POST_NOTIFICATIONS</code>: Shows a silent ongoing notification with a Stop button while active on Android 13+.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Copyright &copy; 2026 mrblue0746-Omni · MIT License</span>
+      <div class="footer-links">
+        <a href="./">Home</a>
+        <a href="./guide.html">Setup Guide</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js"></script>
+</body>
+</html>

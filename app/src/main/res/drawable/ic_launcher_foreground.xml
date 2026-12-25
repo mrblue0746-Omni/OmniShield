@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left half of split shield (sky blue) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M51,26 L31,34 L31,52 C31,66.5 40.5,77.5 51,82"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.5" />
+    <!-- Right half of split shield (violet) signifying TLS record split -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M57,26 L77,34 L77,52 C77,66.5 67.5,77.5 57,82"
+        android:strokeColor="#A78BFA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.5" />
+    <!-- Subtle inner emerald packet check / split spark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,54 L51,60 L63,46"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.8" />
+    <!-- Top center notch dot -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M54,23.5a2.5,2.5 0,1 0,0.01 0z" />
+</vector>
