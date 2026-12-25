@@ -5,7 +5,7 @@ All notable changes to **OmniShield** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.1] - 2026-12-25
 
 ### Fixed
 - **Instant VPN & proxy shutdown (`LocalVpnService`, `ProxyService`, `LocalProxyServer`, `DohResolver`):** Eliminated up to 5 seconds of main-thread lag when stopping by closing all tracked active client/remote/DoH sockets immediately, removing blocking `awaitTermination()` waits from `LocalProxyServer.stop()`, marking `ShieldRuntime` stopped + calling `stopForeground()`/`stopSelf()` immediately, and running TUN/socket/pool teardown on a daemon thread coordinated with `pendingTeardown` on rapid restarts.
