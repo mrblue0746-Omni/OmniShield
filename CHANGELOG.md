@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Instant VPN & proxy shutdown (`LocalVpnService`, `ProxyService`, `LocalProxyServer`, `DohResolver`):** Eliminated up to 5 seconds of main-thread lag when stopping by closing all tracked active client/remote/DoH sockets immediately, removing blocking `awaitTermination()` waits from `LocalProxyServer.stop()`, marking `ShieldRuntime` stopped + calling `stopForeground()`/`stopSelf()` immediately, and running TUN/socket/pool teardown on a daemon thread coordinated with `pendingTeardown` on rapid restarts.
 - **DoH validation & caching (`DohResolver`):** Verify DNS `QR` bit and `RCODE` (`NOERROR`/`NXDOMAIN` only) before caching so transient `SERVFAIL`/`REFUSED` responses are never cached and properly fail over to `fallbackIp`; enforce per-chunk and cumulative 64 KiB body caps in `readChunkedBody()`; evict soonest-expiring cache entries instead of arbitrary hash order.
 - **IPv4 DNS fragment guard (`DnsPacketHelper`):** Reject IPv4-fragmented packets (MF bit or non-zero fragment offset) in `parseIpv4UdpDnsQuery()`.
 - **Strict IP & custom DoH URL validation (`DomainRuleMatcher`, `SettingsScreen`):** Tighten IPv6 literal parsing (rejecting malformed strings like `:::`, `1.2.3:4`, or >8 groups) and show inline validation errors for malformed or non-HTTPS custom DoH URLs.

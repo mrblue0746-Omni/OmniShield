@@ -11,6 +11,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
@@ -40,6 +41,7 @@ class LocalProxyServer(
     @Volatile
     private var relayPool: ExecutorService? = null
     private val connectionSlots = Semaphore(maxConcurrentConnections)
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
 
     val isRunning: Boolean
         get() = running.get()
@@ -106,18 +108,29 @@ class LocalProxyServer(
         }
     }
 
-    fun stop() {
+    fun stop(awaitTimeoutMs: Long = 0L) {
         if (!running.compareAndSet(true, false)) return
-        runCatching { serverSocket?.close() }
+        val server = serverSocket
         serverSocket = null
-        acceptThread?.interrupt()
+        val accept = acceptThread
         acceptThread = null
-        workerPool?.shutdownNow()
-        relayPool?.shutdownNow()
-        runCatching { workerPool?.awaitTermination(2, TimeUnit.SECONDS) }
-        runCatching { relayPool?.awaitTermination(2, TimeUnit.SECONDS) }
+        val clients = workerPool
         workerPool = null
+        val relays = relayPool
         relayPool = null
+
+        runCatching { server?.close() }
+        dohResolver.cancelInFlight()
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
+        accept?.interrupt()
+        clients?.shutdownNow()
+        relays?.shutdownNow()
+
+        if (awaitTimeoutMs > 0L) {
+            runCatching { clients?.awaitTermination(awaitTimeoutMs, TimeUnit.MILLISECONDS) }
+            runCatching { relays?.awaitTermination(awaitTimeoutMs, TimeUnit.MILLISECONDS) }
+        }
     }
 
     private fun acceptLoop(server: ServerSocket, pool: ExecutorService) {
@@ -154,7 +167,9 @@ class LocalProxyServer(
 
     private fun handleClient(client: Socket) {
         stats.onConnectionOpened()
+        activeSockets.add(client)
         try {
+            if (!running.get()) return
             client.tcpNoDelay = true
             client.soTimeout = readTimeoutMs
             val clientIn = BufferedInputStream(client.getInputStream(), 8192)
@@ -173,6 +188,7 @@ class LocalProxyServer(
         } catch (_: Exception) {
             // Client disconnected or timed out cleanly
         } finally {
+            activeSockets.remove(client)
             runCatching { client.close() }
             stats.onConnectionClosed()
         }
@@ -267,7 +283,7 @@ class LocalProxyServer(
         val setupLatency = System.currentTimeMillis() - startMs
         val applyBypass = config.shouldBypassDomain(targetHost)
 
-        remoteConn.socket.use { remote ->
+        useTrackedRemote(remoteConn.socket) { remote ->
             relayTunnel(
                 client = client,
                 clientIn = clientIn,
@@ -331,7 +347,7 @@ class LocalProxyServer(
 
             val setupLatency = System.currentTimeMillis() - startMs
             val applyBypass = config.shouldBypassDomain(target.first)
-            remoteConn.socket.use { remote ->
+            useTrackedRemote(remoteConn.socket) { remote ->
                 relayTunnel(
                     client = client,
                     clientIn = clientIn,
@@ -399,7 +415,7 @@ class LocalProxyServer(
                 detail = if (hostObfuscated) "Rewrote Host: header to hOsT:" else "$method ${parsedHttp.originPath}"
             )
 
-            remoteConn.socket.use { remote ->
+            useTrackedRemote(remoteConn.socket) { remote ->
                 remote.tcpNoDelay = true
                 remote.soTimeout = readTimeoutMs
                 val remoteOut = remote.getOutputStream()
@@ -577,18 +593,32 @@ class LocalProxyServer(
 
     private data class RemoteConnection(val socket: Socket, val dnsSource: String)
 
+    private inline fun useTrackedRemote(socket: Socket, block: (Socket) -> Unit) {
+        try {
+            block(socket)
+        } finally {
+            activeSockets.remove(socket)
+            runCatching { socket.close() }
+        }
+    }
+
     private fun connectProtected(host: String, port: Int): RemoteConnection {
         val resolved = dohResolver.resolveHostWithSource(host)
         var lastException: Exception? = null
         for (addr in resolved.addresses) {
+            if (!running.get()) throw IOException("Proxy is stopping")
             val remote = Socket()
+            activeSockets.add(remote)
             try {
+                if (!running.get()) throw IOException("Proxy is stopping")
                 socketProtector.protect(remote)
                 remote.tcpNoDelay = true
                 remote.connect(InetSocketAddress(addr, port), connectTimeoutMs)
+                if (!running.get()) throw IOException("Proxy is stopping")
                 return RemoteConnection(remote, resolved.source)
             } catch (e: Exception) {
                 lastException = e
+                activeSockets.remove(remote)
                 runCatching { remote.close() }
             }
         }

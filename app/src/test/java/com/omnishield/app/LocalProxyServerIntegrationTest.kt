@@ -327,4 +327,40 @@ class LocalProxyServerIntegrationTest {
             proxy.stop()
         }
     }
+
+    @Test
+    fun stopReturnsQuicklyWithActiveBlockedTunnel() {
+        val (proxy, _) = startProxy(ShieldConfig(dohEnabled = false, bypassMode = BypassMode.NONE))
+        val serverReady = java.util.concurrent.CountDownLatch(1)
+        val serverSocket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            runCatching {
+                serverSocket.accept().use { peer ->
+                    serverReady.countDown()
+                    // Block holding connection open until closed by proxy.stop()
+                    peer.getInputStream().read()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            Socket("127.0.0.1", proxy.actualPort).use { client ->
+                client.soTimeout = 5000
+                val out = client.getOutputStream()
+                out.write("CONNECT 127.0.0.1:${serverSocket.localPort} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                out.flush()
+                assertTrue(readHttpResponseHeader(client).contains("200"))
+                assertTrue(serverReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+                val startMs = System.currentTimeMillis()
+                proxy.stop()
+                val elapsedMs = System.currentTimeMillis() - startMs
+                assertTrue("Expected instant stop (<500ms), took ${elapsedMs}ms", elapsedMs < 500L)
+            }
+        } finally {
+            proxy.stop()
+            runCatching { serverSocket.close() }
+            serverThread.join(1000)
+        }
+    }
 }

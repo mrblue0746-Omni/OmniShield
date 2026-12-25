@@ -55,6 +55,9 @@ class ProxyService : Service() {
     }
 
     private fun startProxyAsync(myGen: Long, config: com.omnishield.app.core.ShieldConfig) {
+        runCatching { pendingTeardown?.join(500) }
+        if (generation.get() != myGen) return
+
         try {
             val resolver = DohResolver(
                 configProvider = { configStore.current() },
@@ -70,6 +73,7 @@ class ProxyService : Service() {
             val port = server.start()
 
             if (generation.get() != myGen) {
+                resolver.cancelInFlight()
                 server.stop()
                 return
             }
@@ -122,9 +126,18 @@ class ProxyService : Service() {
 
     private fun stopProxyAndSelf(error: String? = null) {
         generation.incrementAndGet()
-        val wasActive = startingOrRunning.getAndSet(false) || proxyServer?.isRunning == true
-        proxyServer?.stop()
+        val server = proxyServer
         proxyServer = null
+        val wasActive = startingOrRunning.getAndSet(false) || server?.isRunning == true
+        if (server != null) {
+            val teardown = Thread({
+                runCatching { server.stop() }
+            }, "omnishield-proxy-stop").apply {
+                isDaemon = true
+                start()
+            }
+            pendingTeardown = teardown
+        }
         if (wasActive) {
             ShieldRuntime.stats.log(
                 enabled = configStore.current().enableConnectionLogs,
@@ -134,23 +147,37 @@ class ProxyService : Service() {
                 action = "Stopped",
                 detail = "Local Proxy shut down"
             )
+            ShieldRuntime.markStopped(this, error = error)
         }
-        ShieldRuntime.markStopped(this, error = error)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
         generation.incrementAndGet()
-        startingOrRunning.set(false)
-        proxyServer?.stop()
+        val server = proxyServer
         proxyServer = null
+        val wasActive = startingOrRunning.getAndSet(false) || server?.isRunning == true
+        if (server != null) {
+            val teardown = Thread({
+                runCatching { server.stop() }
+            }, "omnishield-proxy-stop").apply {
+                isDaemon = true
+                start()
+            }
+            pendingTeardown = teardown
+        }
         startupExecutor.shutdownNow()
-        if (ShieldRuntime.state.value.activeMode == OperationMode.LOCAL_PROXY) {
+        if (wasActive && ShieldRuntime.state.value.activeMode == OperationMode.LOCAL_PROXY) {
             ShieldRuntime.markStopped(this)
         }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        @Volatile
+        private var pendingTeardown: Thread? = null
+    }
 }

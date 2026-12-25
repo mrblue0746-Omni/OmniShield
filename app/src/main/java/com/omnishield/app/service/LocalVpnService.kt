@@ -29,6 +29,8 @@ class LocalVpnService : VpnService() {
     @Volatile
     private var proxyServer: LocalProxyServer? = null
     @Volatile
+    private var dohResolver: DohResolver? = null
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
     @Volatile
     private var tunReaderThread: Thread? = null
@@ -74,6 +76,10 @@ class LocalVpnService : VpnService() {
     }
 
     private fun startVpnAsync(myGen: Long, config: ShieldConfig) {
+        // Ensure any prior teardown closes the listening port off the main thread before rebinding.
+        runCatching { pendingTeardown?.join(500) }
+        if (generation.get() != myGen) return
+
         var localServer: LocalProxyServer? = null
         var localTun: ParcelFileDescriptor? = null
         try {
@@ -83,6 +89,7 @@ class LocalVpnService : VpnService() {
                 socketProtector = protector,
                 stats = ShieldRuntime.stats
             )
+            dohResolver = resolver
             val server = LocalProxyServer(
                 configProvider = { configStore.current() },
                 dohResolver = resolver,
@@ -93,6 +100,7 @@ class LocalVpnService : VpnService() {
             localServer = server
 
             if (generation.get() != myGen) {
+                resolver.cancelInFlight()
                 server.stop()
                 return
             }
@@ -294,7 +302,7 @@ class LocalVpnService : VpnService() {
     private fun stopVpnAndSelf(error: String? = null) {
         generation.incrementAndGet()
         val wasRunning = startingOrRunning.getAndSet(false) || tunRunning.get() || proxyServer?.isRunning == true
-        cleanupResources()
+        cleanupResourcesAsync()
         if (wasRunning) {
             ShieldRuntime.stats.log(
                 enabled = configStore.current().enableConnectionLogs,
@@ -304,23 +312,45 @@ class LocalVpnService : VpnService() {
                 action = "Stopped",
                 detail = "VPN session closed"
             )
+            ShieldRuntime.markStopped(this, error = error)
         }
-        ShieldRuntime.markStopped(this, error = error)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun cleanupResources() {
+        cleanupResourcesAsync()
+    }
+
+    private fun cleanupResourcesAsync() {
         tunRunning.set(false)
-        runCatching { tunInterface?.close() }
+        val tun = tunInterface
         tunInterface = null
-        tunReaderThread?.interrupt()
+        val reader = tunReaderThread
         tunReaderThread = null
-        dnsPool?.shutdownNow()
-        runCatching { dnsPool?.awaitTermination(1, TimeUnit.SECONDS) }
+        val pool = dnsPool
         dnsPool = null
-        proxyServer?.stop()
+        val resolver = dohResolver
+        dohResolver = null
+        val server = proxyServer
         proxyServer = null
+
+        if (tun == null && reader == null && pool == null && resolver == null && server == null) {
+            return
+        }
+
+        val teardown = Thread({
+            // Close TUN first so Android removes the VPN status icon immediately.
+            runCatching { tun?.close() }
+            resolver?.cancelInFlight()
+            runCatching { server?.stop() }
+            reader?.interrupt()
+            pool?.shutdownNow()
+        }, "omnishield-vpn-stop").apply {
+            isDaemon = true
+            start()
+        }
+        pendingTeardown = teardown
     }
 
     override fun onRevoke() {
@@ -330,10 +360,10 @@ class LocalVpnService : VpnService() {
 
     override fun onDestroy() {
         generation.incrementAndGet()
-        startingOrRunning.set(false)
-        cleanupResources()
+        val wasActive = startingOrRunning.getAndSet(false) || tunRunning.get() || proxyServer?.isRunning == true
+        cleanupResourcesAsync()
         startupExecutor.shutdownNow()
-        if (ShieldRuntime.state.value.activeMode == OperationMode.VPN_DOH_PROXY) {
+        if (wasActive && ShieldRuntime.state.value.activeMode == OperationMode.VPN_DOH_PROXY) {
             ShieldRuntime.markStopped(this)
         }
         super.onDestroy()
@@ -344,5 +374,8 @@ class LocalVpnService : VpnService() {
         const val TUN_ADDRESS = "10.111.222.1"
         const val TUN_DNS_ADDRESS = "10.111.222.2"
         const val DNS_WORKER_THREADS = 8
+
+        @Volatile
+        private var pendingTeardown: Thread? = null
     }
 }

@@ -47,6 +47,7 @@ class DohResolver(
     )
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val sslSocketFactory: SSLSocketFactory by lazy {
         SSLSocketFactory.getDefault() as SSLSocketFactory
     }
@@ -56,6 +57,11 @@ class DohResolver(
 
     fun clearCache() {
         cache.clear()
+    }
+
+    fun cancelInFlight() {
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
     }
 
     fun isIpLiteral(host: String): Boolean = DomainRuleMatcher.isIpLiteral(host)
@@ -253,6 +259,7 @@ class DohResolver(
         chunkDelayMs: Int
     ): ByteArray {
         val rawSocket = Socket()
+        activeSockets.add(rawSocket)
         try {
             socketProtector.protect(rawSocket)
             rawSocket.tcpNoDelay = true
@@ -309,6 +316,8 @@ class DohResolver(
         } catch (e: IOException) {
             runCatching { rawSocket.close() }
             throw e
+        } finally {
+            activeSockets.remove(rawSocket)
         }
     }
 
