@@ -226,7 +226,11 @@ fun HomeScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = if (isRunning) {
-                            "Routing DNS & TLS fragmentation locally on device"
+                            if (activeMode == OperationMode.FULL_TUNNEL_VPN) {
+                                "Capturing all app TCP/UDP via Rust ipstack + DoH"
+                            } else {
+                                "Routing DNS & TLS fragmentation locally on device"
+                            }
                         } else {
                             "Tap the button above to start ${config.operationMode.shortLabel}"
                         },
@@ -284,7 +288,7 @@ fun HomeScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            "Restart required to apply updated port, LAN, or app rules.",
+                            "Restart required to apply updated port, LAN, QUIC, or app rules.",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurface,
                             modifier = Modifier.weight(1f)
@@ -326,7 +330,7 @@ fun HomeScreen(
             }
         }
 
-        // Mode Switcher (VPN Mode first/default, Local Proxy second)
+        // Mode Switcher (VPN Mode default first, Local Proxy second, Full-Tunnel Rust third)
         item {
             SectionCard(
                 title = "Operation Mode",
@@ -368,10 +372,10 @@ fun HomeScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (mode == OperationMode.VPN_DOH_PROXY) {
-                                            Icons.Rounded.VpnKey
-                                        } else {
-                                            Icons.Rounded.Lan
+                                        imageVector = when (mode) {
+                                            OperationMode.VPN_DOH_PROXY -> Icons.Rounded.VpnKey
+                                            OperationMode.LOCAL_PROXY -> Icons.Rounded.Lan
+                                            OperationMode.FULL_TUNNEL_VPN -> Icons.Rounded.Speed
                                         },
                                         contentDescription = null,
                                         tint = if (selected) cs.primary else cs.onSurfaceVariant,
@@ -391,6 +395,8 @@ fun HomeScreen(
                                         )
                                         if (mode == OperationMode.VPN_DOH_PROXY) {
                                             PillBadge("DEFAULT", tint = omni.accentCyan)
+                                        } else if (mode == OperationMode.FULL_TUNNEL_VPN) {
+                                            PillBadge("RUST", tint = omni.accentViolet)
                                         }
                                     }
                                     Spacer(Modifier.height(2.dp))
@@ -609,6 +615,24 @@ fun HomeScreen(
                             accent = if (s.failedConnections > 0) omni.accentRose else cs.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    if (activeMode == OperationMode.FULL_TUNNEL_VPN || s.quicBlockedCount > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricCard(
+                                label = "QUIC BLOCKED",
+                                value = s.quicBlockedCount.toString(),
+                                accent = if (s.quicBlockedCount > 0) omni.accentViolet else cs.onSurfaceVariant,
+                                detail = if (config.blockQuic) "UDP/443 dropped" else "Allowing UDP/443",
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricCard(
+                                label = "TUNNEL ENGINE",
+                                value = if (activeMode == OperationMode.FULL_TUNNEL_VPN) "Rust" else "Kotlin",
+                                accent = if (activeMode == OperationMode.FULL_TUNNEL_VPN) omni.accentCyan else cs.onSurfaceVariant,
+                                detail = if (activeMode == OperationMode.FULL_TUNNEL_VPN) "ipstack 1.1.1" else "TUN DNS + proxy",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

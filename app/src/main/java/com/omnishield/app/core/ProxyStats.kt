@@ -17,6 +17,7 @@ class ProxyStats(
     private val dohCacheHits = AtomicLong(0)
     private val dohErrors = AtomicLong(0)
     private val failedConnections = AtomicLong(0)
+    private val quicBlockedCount = AtomicLong(0)
 
     private val logIdSeq = AtomicLong(1)
     private val logVersion = AtomicLong(0)
@@ -69,6 +70,10 @@ class ProxyStats(
         failedConnections.incrementAndGet()
     }
 
+    fun setQuicBlockedCount(count: Long) {
+        quicBlockedCount.set(count.coerceAtLeast(0L))
+    }
+
     fun currentLogVersion(): Long = logVersion.get()
 
     fun log(
@@ -113,7 +118,8 @@ class ProxyStats(
         dohQueries = dohQueries.get(),
         dohCacheHits = dohCacheHits.get(),
         dohErrors = dohErrors.get(),
-        failedConnections = failedConnections.get()
+        failedConnections = failedConnections.get(),
+        quicBlockedCount = quicBlockedCount.get()
     )
 
     /** Returns entries newest-first. */
@@ -148,5 +154,6 @@ class ProxyStats(
         dohCacheHits.set(0)
         dohErrors.set(0)
         failedConnections.set(0)
+        quicBlockedCount.set(0)
     }
 }

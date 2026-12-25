@@ -5,6 +5,14 @@ All notable changes to **OmniShield** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Full-Tunnel VPN (Rust `ipstack`) — opt-in 3rd operation mode (`FullTunnelVpnService`, `NativeTunnel`, `rust/omnishield_tunnel/`):** Captures all app IPv4/IPv6 TCP and UDP traffic (including apps that ignore Android's `setHttpProxy()` hint), forwarding TCP through the local SOCKS5/anti-DPI proxy, resolving UDP/53 via the existing `DohResolver` JNI callback, and relaying other UDP via `VpnService.protect()`-exempted sockets. Default mode remains lightweight **VPN Mode (DoH + Proxy)**.
+- **Block QUIC (UDP 443) toggle (`ShieldConfig.blockQuic`, `SettingsScreen`, `HomeScreen`):** Enabled by default (`true`) in Full-Tunnel mode to drop UDP/443 QUIC packets and force TCP/TLS 1.3 fallback where ClientHello SNI splitting applies; displays live **QUIC Blocked** and **Tunnel Engine** metrics on **Shield**.
+- **Native build & packaging (`scripts/build-rust.sh`, `app/build.gradle.kts`, `.github/workflows/android.yml`):** Cross-compiles `arm64-v8a` and `armeabi-v7a` `libomnishield_tunnel.so` with 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`), uncompressed `jniLibs` packaging (`useLegacyPackaging = false`), ProGuard keep rules for `NativeTunnel`, Rust unit tests, and NDK/Rust steps in GitHub Actions.
+- **Setup guide updates (`SetupGuideScreen`):** Added **Full-Tunnel VPN (Rust, Opt-In)** documentation and browser HTTP/3 disable flags (`chrome://flags/#enable-quic`, `network.http.http3.enable`) for lightweight modes.
+
 ## [1.0.1] - 2026-12-25
 
 ### Fixed

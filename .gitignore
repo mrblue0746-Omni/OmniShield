@@ -29,3 +29,7 @@ keystore.properties
 google-services.json
 .env
 .env.*
+
+# Native Rust build outputs (built via scripts/build-rust.sh)
+rust/omnishield_tunnel/target/
+app/src/main/jniLibs/

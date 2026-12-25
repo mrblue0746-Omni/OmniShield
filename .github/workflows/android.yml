@@ -30,6 +30,34 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Cargo and Rust build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/omnishield_tunnel/target/
+          key: rust-${{ runner.os }}-ndk28.2-${{ hashFiles('rust/omnishield_tunnel/Cargo.toml', 'rust/omnishield_tunnel/Cargo.lock') }}
+          restore-keys: |
+            rust-${{ runner.os }}-ndk28.2-
+
+      - name: Install Rust Android targets and NDK
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          NDK_VERSION="28.2.13676358"
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
+            yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust/omnishield_tunnel/Cargo.toml
+
+      - name: Build native Rust tunnel libraries
+        run: ./scripts/build-rust.sh
+
       - name: Run unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 

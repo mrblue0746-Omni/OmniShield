@@ -72,6 +72,7 @@ class ConfigStore(context: Context) {
             tcpChunkSize = prefs.getInt(KEY_TCP_CHUNK_SIZE, ShieldConfig.DEFAULT_TCP_CHUNK_SIZE),
             chunkDelayMs = prefs.getInt(KEY_CHUNK_DELAY_MS, ShieldConfig.DEFAULT_CHUNK_DELAY_MS),
             httpHeaderBypass = prefs.getBoolean(KEY_HTTP_HEADER_BYPASS, true),
+            blockQuic = prefs.getBoolean(KEY_BLOCK_QUIC, true),
             dohEnabled = prefs.getBoolean(KEY_DOH_ENABLED, true),
             dohProvider = dohProvider,
             customDohUrl = prefs.getString(KEY_CUSTOM_DOH_URL, "") ?: "",
@@ -98,6 +99,7 @@ class ConfigStore(context: Context) {
             .putInt(KEY_TCP_CHUNK_SIZE, cfg.tcpChunkSize)
             .putInt(KEY_CHUNK_DELAY_MS, cfg.chunkDelayMs)
             .putBoolean(KEY_HTTP_HEADER_BYPASS, cfg.httpHeaderBypass)
+            .putBoolean(KEY_BLOCK_QUIC, cfg.blockQuic)
             .putBoolean(KEY_DOH_ENABLED, cfg.dohEnabled)
             .putString(KEY_DOH_PROVIDER, cfg.dohProvider.name)
             .putString(KEY_CUSTOM_DOH_URL, cfg.customDohUrl)
@@ -129,6 +131,7 @@ class ConfigStore(context: Context) {
         private const val KEY_TCP_CHUNK_SIZE = "tcp_chunk_size"
         private const val KEY_CHUNK_DELAY_MS = "chunk_delay_ms"
         private const val KEY_HTTP_HEADER_BYPASS = "http_header_bypass"
+        private const val KEY_BLOCK_QUIC = "block_quic"
         private const val KEY_DOH_ENABLED = "doh_enabled"
         private const val KEY_DOH_PROVIDER = "doh_provider"
         private const val KEY_CUSTOM_DOH_URL = "custom_doh_url"

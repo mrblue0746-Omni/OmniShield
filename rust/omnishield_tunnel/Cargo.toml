@@ -1,0 +1,23 @@
+[package]
+name = "omnishield_tunnel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Lightweight native Rust ipstack full-tunnel VPN bridge for OmniShield"
+
+[lib]
+name = "omnishield_tunnel"
+crate-type = ["cdylib"]
+
+[dependencies]
+ipstack = "1.1.1"
+jni = "0.21.1"
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

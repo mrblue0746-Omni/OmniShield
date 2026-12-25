@@ -12,6 +12,11 @@ enum class OperationMode(val label: String, val shortLabel: String, val descript
         label = "Local Proxy",
         shortLabel = "Local Proxy",
         description = "Loopback HTTP/HTTPS & SOCKS5 proxy for manual app/Wi-Fi setup"
+    ),
+    FULL_TUNNEL_VPN(
+        label = "Full-Tunnel VPN (Rust)",
+        shortLabel = "Full Tunnel",
+        description = "Captures all app TCP/UDP via Rust ipstack engine into the local anti-DPI proxy"
     )
 }
 
@@ -175,7 +180,8 @@ data class ProxyStatsSnapshot(
     val dohQueries: Long = 0,
     val dohCacheHits: Long = 0,
     val dohErrors: Long = 0,
-    val failedConnections: Long = 0
+    val failedConnections: Long = 0,
+    val quicBlockedCount: Long = 0
 )
 
 object DomainRuleMatcher {
@@ -308,6 +314,7 @@ data class ShieldConfig(
     val tcpChunkSize: Int = DEFAULT_TCP_CHUNK_SIZE,
     val chunkDelayMs: Int = DEFAULT_CHUNK_DELAY_MS,
     val httpHeaderBypass: Boolean = true,
+    val blockQuic: Boolean = true,
     val dohEnabled: Boolean = true,
     val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
     val customDohUrl: String = "",

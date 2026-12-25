@@ -64,6 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setTcpChunkSize(size: Int) = updateConfig { it.copy(tcpChunkSize = size) }
     fun setChunkDelayMs(delay: Int) = updateConfig { it.copy(chunkDelayMs = delay) }
     fun setHttpHeaderBypass(enabled: Boolean) = updateConfig { it.copy(httpHeaderBypass = enabled) }
+    fun setBlockQuic(enabled: Boolean) = updateConfig { it.copy(blockQuic = enabled) }
     fun setDohEnabled(enabled: Boolean) = updateConfig { it.copy(dohEnabled = enabled) }
     fun setDohProvider(provider: DohProvider) = updateConfig { it.copy(dohProvider = provider) }
     fun setCustomDohUrl(url: String) = updateConfig { it.copy(customDohUrl = url) }

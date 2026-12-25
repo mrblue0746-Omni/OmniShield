@@ -75,10 +75,30 @@ fun SetupGuideScreen(config: ShieldConfig) {
             }
         }
 
+        // Full-Tunnel VPN (Rust) Guide
+        item {
+            SectionCard(
+                title = "2. Full-Tunnel VPN (Rust, Opt-In)",
+                subtitle = "Captures all app TCP/UDP including apps that ignore HTTP proxy hints"
+            ) {
+                StepBullet("1", "Select Full-Tunnel VPN (Rust) on the Shield tab and tap Start.")
+                Spacer(Modifier.height(6.dp))
+                StepBullet("2", "All app IPv4/IPv6 TCP streams pass through the native Rust ipstack engine into the local anti-DPI proxy.")
+                Spacer(Modifier.height(6.dp))
+                StepBullet("3", "DNS (UDP/53) routes through DoH, and UDP/443 (QUIC) is dropped by default so browsers fall back to TCP/TLS 1.3 for SNI splitting.")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Note: Full-Tunnel uses slightly more CPU and battery than the default lightweight VPN Mode. Toggle Block QUIC under Bypass → Anti-DPI Engine.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
+
         // Wi-Fi Manual Proxy Guide
         item {
             SectionCard(
-                title = "2. Wi-Fi Manual Proxy",
+                title = "3. Wi-Fi Manual Proxy",
                 subtitle = "Useful for Local Proxy mode or Android 7–9"
             ) {
                 StepBullet("1", "Switch to Local Proxy mode and start OmniShield.")
@@ -114,7 +134,7 @@ fun SetupGuideScreen(config: ShieldConfig) {
         // Browser / SOCKS5 Setup
         item {
             SectionCard(
-                title = "3. Browser & SOCKS5 Apps",
+                title = "4. Browser & SOCKS5 Apps",
                 subtitle = "Auto-detects SOCKS5 (0x05) or HTTP/HTTPS on the same port"
             ) {
                 Text(
@@ -130,6 +150,12 @@ fun SetupGuideScreen(config: ShieldConfig) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Tip: Enable \"Proxy DNS when using SOCKS v5\" in your client so DNS resolution stays inside OmniShield's DoH resolver.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "QUIC Tip: In lightweight VPN Mode or Local Proxy mode, disable HTTP/3 (QUIC) in your browser if needed: chrome://flags/#enable-quic (Chrome) or network.http.http3.enable = false (Firefox).",
                     style = MaterialTheme.typography.labelMedium,
                     color = cs.onSurfaceVariant
                 )
@@ -150,7 +176,7 @@ fun SetupGuideScreen(config: ShieldConfig) {
         // DoH Provider Tips
         item {
             SectionCard(
-                title = "4. DoH Provider Tips",
+                title = "5. DoH Provider Tips",
                 subtitle = "All built-in presets connect straight to bootstrap IPs"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,7 +239,7 @@ fun SetupGuideScreen(config: ShieldConfig) {
                     )
                     LimitRow(
                         positive = false,
-                        text = "Some apps ignore Android's HTTP proxy hint and may need manual SOCKS5/HTTP settings."
+                        text = "In default lightweight VPN Mode, apps that ignore Android's HTTP proxy hint need manual SOCKS5/HTTP settings — or switch to Full-Tunnel VPN (Rust)."
                     )
                 }
             }

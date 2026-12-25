@@ -20,10 +20,12 @@ class ProxyTileService : TileService() {
             ShieldRuntime.stopActiveService(this)
         } else {
             val configuredMode = ConfigStore.get(this).current().operationMode
-            val targetMode = if (configuredMode == OperationMode.VPN_DOH_PROXY && VpnService.prepare(this) == null) {
-                OperationMode.VPN_DOH_PROXY
-            } else {
-                OperationMode.LOCAL_PROXY
+            val targetMode = when {
+                configuredMode == OperationMode.FULL_TUNNEL_VPN && VpnService.prepare(this) == null ->
+                    OperationMode.FULL_TUNNEL_VPN
+                configuredMode == OperationMode.VPN_DOH_PROXY && VpnService.prepare(this) == null ->
+                    OperationMode.VPN_DOH_PROXY
+                else -> OperationMode.LOCAL_PROXY
             }
             ShieldRuntime.startService(this, targetMode)
         }
@@ -35,7 +37,11 @@ class ProxyTileService : TileService() {
         val runtime = ShieldRuntime.state.value
         if (runtime.isRunning) {
             tile.state = Tile.STATE_ACTIVE
-            tile.label = if (runtime.activeMode == OperationMode.VPN_DOH_PROXY) "OmniShield VPN" else "OmniShield"
+            tile.label = when (runtime.activeMode) {
+                OperationMode.VPN_DOH_PROXY -> "OmniShield VPN"
+                OperationMode.FULL_TUNNEL_VPN -> "OmniShield Full"
+                else -> "OmniShield"
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = runtime.endpointLabel
             }

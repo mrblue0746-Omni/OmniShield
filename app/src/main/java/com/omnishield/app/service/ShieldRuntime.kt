@@ -13,6 +13,7 @@ import com.omnishield.app.core.ProxyStatsSnapshot
 import com.omnishield.app.core.ShieldConfig
 import com.omnishield.app.core.VpnAppRuleMode
 import com.omnishield.app.data.ConfigStore
+import com.omnishield.app.tunnel.NativeTunnel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,16 +21,18 @@ import kotlinx.coroutines.flow.asStateFlow
 data class StartedNetworkConfig(
     val listenPort: Int,
     val allowLan: Boolean,
+    val blockQuic: Boolean,
     val vpnAppRuleMode: VpnAppRuleMode,
     val vpnAppPackages: Set<String>
 ) {
     fun requiresRestart(current: ShieldConfig, activeMode: OperationMode?): Boolean {
         if (listenPort != current.listenPort) return true
         if (activeMode == OperationMode.LOCAL_PROXY && allowLan != current.allowLan) return true
-        if (activeMode == OperationMode.VPN_DOH_PROXY) {
+        if (activeMode == OperationMode.VPN_DOH_PROXY || activeMode == OperationMode.FULL_TUNNEL_VPN) {
             if (vpnAppRuleMode != current.vpnAppRuleMode) return true
             if (vpnAppPackages != current.vpnAppPackages) return true
         }
+        if (activeMode == OperationMode.FULL_TUNNEL_VPN && blockQuic != current.blockQuic) return true
         return false
     }
 }
@@ -86,6 +89,7 @@ object ShieldRuntime {
         configSnapshot: ShieldConfig,
         statusNote: String? = null
     ) {
+        syncNativeMetrics()
         _state.value = _state.value.copy(
             isRunning = true,
             activeMode = mode,
@@ -95,6 +99,7 @@ object ShieldRuntime {
             startedConfig = StartedNetworkConfig(
                 listenPort = configSnapshot.listenPort,
                 allowLan = configSnapshot.allowLan,
+                blockQuic = configSnapshot.blockQuic,
                 vpnAppRuleMode = configSnapshot.vpnAppRuleMode,
                 vpnAppPackages = configSnapshot.vpnAppPackages.toSet()
             ),
@@ -107,6 +112,7 @@ object ShieldRuntime {
 
     fun markStopped(context: Context, error: String? = null) {
         activeDohResolver = null
+        syncNativeMetrics()
         _state.value = _state.value.copy(
             isRunning = false,
             activeMode = null,
@@ -121,8 +127,15 @@ object ShieldRuntime {
     }
 
     fun refreshSnapshot() {
+        syncNativeMetrics()
         _state.value = _state.value.copy(stats = stats.snapshot())
         refreshLogsIfChanged()
+    }
+
+    private fun syncNativeMetrics() {
+        if (NativeTunnel.isAvailable) {
+            runCatching { stats.setQuicBlockedCount(NativeTunnel.nativeQuicBlockedCount()) }
+        }
     }
 
     private fun refreshLogsIfChanged() {
@@ -138,6 +151,9 @@ object ShieldRuntime {
     }
 
     fun resetCounters() {
+        if (NativeTunnel.isAvailable) {
+            runCatching { NativeTunnel.nativeResetCounters() }
+        }
         stats.resetCounters()
         refreshSnapshot()
     }
@@ -146,6 +162,7 @@ object ShieldRuntime {
         val target = when (mode) {
             OperationMode.VPN_DOH_PROXY -> LocalVpnService::class.java
             OperationMode.LOCAL_PROXY -> ProxyService::class.java
+            OperationMode.FULL_TUNNEL_VPN -> FullTunnelVpnService::class.java
         }
         val intent = Intent(context, target).apply { action = ACTION_START }
         ContextCompat.startForegroundService(context, intent)
@@ -156,22 +173,20 @@ object ShieldRuntime {
         val active = _state.value.activeMode ?: ConfigStore.get(context).current().operationMode
         val stopVpn = Intent(context, LocalVpnService::class.java).apply { action = ACTION_STOP }
         val stopProxy = Intent(context, ProxyService::class.java).apply { action = ACTION_STOP }
+        val stopFull = Intent(context, FullTunnelVpnService::class.java).apply { action = ACTION_STOP }
         if (!isRunning) {
-            // Avoid IllegalStateException from startService() when Android 8+ considers the app backgrounded.
             runCatching { context.stopService(stopVpn) }
             runCatching { context.stopService(stopProxy) }
+            runCatching { context.stopService(stopFull) }
             return
         }
-        when (active) {
-            OperationMode.VPN_DOH_PROXY -> {
-                runCatching { context.startService(stopVpn) }
-                    .onFailure { runCatching { context.stopService(stopVpn) } }
-            }
-            OperationMode.LOCAL_PROXY -> {
-                runCatching { context.startService(stopProxy) }
-                    .onFailure { runCatching { context.stopService(stopProxy) } }
-            }
+        val target = when (active) {
+            OperationMode.VPN_DOH_PROXY -> stopVpn
+            OperationMode.LOCAL_PROXY -> stopProxy
+            OperationMode.FULL_TUNNEL_VPN -> stopFull
         }
+        runCatching { context.startService(target) }
+            .onFailure { runCatching { context.stopService(target) } }
     }
 
     fun requestTileRefresh(context: Context) {

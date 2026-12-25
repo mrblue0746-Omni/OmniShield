@@ -58,6 +58,19 @@
         </service>
 
         <service
+            android:name=".service.FullTunnelVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local on-device Rust ipstack full-tunnel VpnService for anti-DPI and DoH routing" />
+        </service>
+
+        <service
             android:name=".service.ProxyTileService"
             android:exported="true"
             android:icon="@drawable/ic_shield_notification"

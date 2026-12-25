@@ -152,6 +152,12 @@ fun SettingsScreen(
                     checked = config.httpHeaderBypass,
                     onCheckedChange = vm::setHttpHeaderBypass
                 )
+                SettingToggleRow(
+                    title = "Block QUIC (UDP 443)",
+                    description = "Full-Tunnel Mode only: drops HTTP/3 UDP so apps fall back to TCP where SNI splitting works",
+                    checked = config.blockQuic,
+                    onCheckedChange = vm::setBlockQuic
+                )
             }
         }
 

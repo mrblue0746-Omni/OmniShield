@@ -177,25 +177,28 @@ private fun OmniShieldAppShell(vm: MainViewModel) {
         }
     }
 
+    var pendingVpnMode by remember { mutableStateOf(OperationMode.VPN_DOH_PROXY) }
     val vpnPrepareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            ShieldRuntime.startService(context, OperationMode.VPN_DOH_PROXY)
-            notify("Starting VPN Mode…")
+            val mode = pendingVpnMode
+            ShieldRuntime.startService(context, mode)
+            notify("Starting ${mode.shortLabel}…")
         } else {
             notify("VPN permission denied")
         }
     }
 
     val startSelectedMode: (OperationMode) -> Unit = { mode ->
-        if (mode == OperationMode.VPN_DOH_PROXY) {
+        if (mode == OperationMode.VPN_DOH_PROXY || mode == OperationMode.FULL_TUNNEL_VPN) {
             val prepareIntent = VpnService.prepare(context)
             if (prepareIntent != null) {
+                pendingVpnMode = mode
                 vpnPrepareLauncher.launch(prepareIntent)
             } else {
-                ShieldRuntime.startService(context, OperationMode.VPN_DOH_PROXY)
-                notify("Starting VPN Mode…")
+                ShieldRuntime.startService(context, mode)
+                notify("Starting ${mode.shortLabel}…")
             }
         } else {
             ShieldRuntime.startService(context, OperationMode.LOCAL_PROXY)

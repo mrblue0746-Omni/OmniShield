@@ -4,12 +4,13 @@
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-38bdf8.svg)](https://mrblue0746-omni.github.io/OmniShield/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE)
 
-An open-source, zero-bloat Android anti-DPI proxy and encrypted DNS-over-HTTPS (DoH) app built with **Kotlin**, **Jetpack Compose**, and **Material 3** — recreating Local Shield v1.2.1 feature parity with the visual polish and engineering conventions of [OmniCalc](https://github.com/mrblue0746-Omni/OmniCalc). Zero ads, zero telemetry, zero remote backend servers, and zero native C/NDK dependencies.
+An open-source, zero-bloat Android anti-DPI proxy and encrypted DNS-over-HTTPS (DoH) app built with **Kotlin**, **Jetpack Compose**, and **Material 3** — recreating Local Shield v1.2.1 feature parity with the visual polish and engineering conventions of [OmniCalc](https://github.com/mrblue0746-Omni/OmniCalc), plus an opt-in native Rust (`ipstack`) Full-Tunnel VPN mode. Zero ads, zero telemetry, and zero remote backend servers.
 
 ## Features
 
 - **VPN Mode (DoH + Proxy, Default):** Local Android `VpnService` (`MTU = 1500`, address `10.111.222.1/32`, DNS server/route `10.111.222.2/32`) that intercepts IPv4/UDP DNS queries on the TUN interface, resolves them over RFC 8484 DoH (`8`-thread pool with synchronized TUN writes), exempts outbound sockets via `VpnService.protect()`, and on Android 10+ (API 29+) calls `setHttpProxy()` to route proxy-aware apps automatically through `127.0.0.1:<port>`.
 - **Local Proxy Mode:** Foreground service exposing a loopback HTTP/HTTPS & SOCKS5 proxy on `127.0.0.1:<port>` (or `0.0.0.0:<port>` when **Allow LAN** is enabled).
+- **Full-Tunnel VPN (Rust, Opt-In):** Captures all app IPv4/IPv6 TCP and UDP traffic via an embedded Rust `ipstack 1.1.1` engine (`arm64-v8a` & `armeabi-v7a`, 16 KB page-aligned), routing TCP into the local SOCKS5/anti-DPI proxy, DNS (UDP/53) to `DohResolver`, dropping UDP/443 when **Block QUIC** is enabled (default on), and relaying other UDP via protected sockets.
 - **Dual-Protocol Proxy (`LocalProxyServer`):** Auto-detects SOCKS5 (`0x05`) vs HTTP/HTTPS (`CONNECT` tunnel + plain HTTP forwarding with `400`/`502` responses), RFC 1928 no-auth SOCKS5 `CONNECT` (IPv4, domain, IPv6), bidirectional stream relay with socket timeouts (`10s` connect / `60s` read), active/total counters, byte tracking, and per-connection domain rule routing.
 - **TLS ClientHello Parser & Anti-DPI Engine (`TlsClientHelloParser`, `DpiBypassEngine`, `FragmentingSocket`):** Parses TLS 1.0–1.3 ClientHello records to find the exact SNI offset and midpoint split index. Supports:
   - `TLS Record + TCP Split` (default): 2 RFC-compliant TLS records split inside SNI + small `TCP_NODELAY` chunks (`1–64` bytes, `0–100` ms delay).
@@ -31,6 +32,9 @@ flowchart LR
     RT --> VPN["LocalVpnService<br/>TUN 10.111.222.1/32 (DNS .2)"]
     RT --> PRX["ProxyService<br/>Foreground Loopback Service"]
     VPN --> DNS["DnsPacketHelper<br/>IPv4/UDP + RFC 1071"]
+    FT["FullTunnelVpnService<br/>Opt-in IPv4/IPv6 TUN"] --> RUST["NativeTunnel (Rust ipstack)<br/>TCP→SOCKS5 · UDP/53→DoH · QUIC drop"]
+    RUST --> DOH
+    RUST --> SRV
     DNS --> DOH["DohResolver<br/>RFC 8484 + FragmentingSocket"]
     VPN --> SRV["LocalProxyServer<br/>HTTP/HTTPS & SOCKS5"]
     PRX --> SRV
@@ -41,15 +45,18 @@ flowchart LR
 ## Installation
 
 ### Download APK
-Download **`OmniShield.apk`** (R8-shrunk **release** build) from the [Releases](https://github.com/mrblue0746-Omni/OmniShield/releases) page (or the latest [Actions](https://github.com/mrblue0746-Omni/OmniShield/actions) artifact) and install it on Android (**Android 7.0+ / API 24+**).
+Download **`OmniShield.apk`** (R8-shrunk **release** build) from the [Releases](https://github.com/mrblue0746-Omni/OmniShield/releases) page (or the latest [Actions](https://github.com/mrblue0746-Omni/OmniShield/actions) artifact) and install it on Android (**Android 7.0+ / API 24+**, `arm64-v8a` & `armeabi-v7a`).
 
 ### Build from Source
 
-Requirements: JDK 17+, Android SDK (API 35).
+Requirements: JDK 17+, Android SDK (API 35), Android NDK `28.2.13676358`, Rust toolchain with `aarch64-linux-android` and `armv7-linux-androideabi` targets.
 
 ```bash
 git clone https://github.com/mrblue0746-Omni/OmniShield.git
 cd OmniShield
+rustup target add aarch64-linux-android armv7-linux-androideabi
+cargo test --manifest-path rust/omnishield_tunnel/Cargo.toml
+./scripts/build-rust.sh
 ./gradlew --no-daemon testDebugUnitTest assembleRelease
 ```
 
@@ -72,10 +79,11 @@ export KEY_PASSWORD="your-key-password"
 ## Quick Guide
 
 1. **VPN Mode (Default):** On the **Shield** tab, leave **VPN Mode (DoH + Proxy)** selected, tap **Start**, and approve Android's local VPN dialog. DNS routes through encrypted DoH (`10.111.222.2`) and Android 10+ proxy-aware apps automatically use `127.0.0.1:10808`.
-2. **Local Proxy / Wi-Fi Manual Proxy:** Select **Local Proxy**, start OmniShield, then open **Setup → Open Wi-Fi Settings** and configure Manual Proxy `127.0.0.1` / `10808`.
-3. **Browser / SOCKS5 Clients:** Point your browser or app at `127.0.0.1:10808` (auto-detects SOCKS5 vs HTTP/HTTPS) and enable remote/proxied DNS for SOCKS5.
-4. **Verify:** Tap **Test** on the **Shield** tab while active to run an end-to-end HTTPS trace probe against `www.cloudflare.com/cdn-cgi/trace`.
-5. **Quick Settings:** Add the **OmniShield** tile to toggle VPN (when prepared) or Local Proxy straight from the notification shade.
+2. **Full-Tunnel VPN (Rust, Opt-In):** Select **Full-Tunnel VPN (Rust)** to capture all app TCP/UDP (including apps that ignore `setHttpProxy()`). Toggle **Block QUIC (UDP 443)** under **Bypass → Anti-DPI Engine** (on by default to force TCP/TLS 1.3 fallback).
+3. **Local Proxy / Wi-Fi Manual Proxy:** Select **Local Proxy**, start OmniShield, then open **Setup → Open Wi-Fi Settings** and configure Manual Proxy `127.0.0.1` / `10808`.
+4. **Browser / SOCKS5 Clients:** Point your browser or app at `127.0.0.1:10808` (auto-detects SOCKS5 vs HTTP/HTTPS) and enable remote/proxied DNS for SOCKS5.
+5. **Verify:** Tap **Test** on the **Shield** tab while active to run an end-to-end HTTPS trace probe against `www.cloudflare.com/cdn-cgi/trace`.
+6. **Quick Settings:** Add the **OmniShield** tile to toggle VPN (when prepared) or Local Proxy straight from the notification shade.
 
 ## Honest / Practical Limits
 
@@ -86,11 +94,13 @@ OmniShield is strictly an on-device anti-DPI and encrypted DNS tool — not a re
 - ✅ Bypasses naive plain HTTP `Host:` header DPI via `Host:` → `hOsT:` obfuscation.
 - ❌ Does **not** bypass IP-based blocking (connections still go straight to the destination server IP).
 - ❌ Does **not** hide your public IP address, destination IPs, or traffic volume from your ISP or websites.
-- ❌ Does **not** automatically proxy apps on Android 7–9 in VPN Mode (DNS still uses DoH; configure manual Wi-Fi proxy for HTTP/TLS bypass).
+- ❌ In default lightweight **VPN Mode**, apps that ignore `setHttpProxy()` (and Android 7–9 devices) need manual SOCKS5/HTTP settings — or switch to **Full-Tunnel VPN (Rust)** (slightly higher CPU/battery usage).
 
 ## Project Structure
 
 ```text
+rust/omnishield_tunnel/          # Rust ipstack 1.1.1 full-tunnel cdylib (arm64-v8a & armeabi-v7a)
+scripts/build-rust.sh            # Cross-compiles 16 KB page-aligned .so libs into jniLibs/
 app/src/main/java/com/omnishield/app/
 ├── MainActivity.kt              # Edge-to-edge shell, 4 bottom tabs, VPN/notification launchers
 ├── core/                        # 100% pure Kotlin (zero Android imports)
@@ -107,11 +117,14 @@ app/src/main/java/com/omnishield/app/
 │   └── SelfTestRunner.kt        # Loopback HTTPS probe (cloudflare.com/cdn-cgi/trace)
 ├── data/
 │   └── ConfigStore.kt           # SharedPreferences + StateFlow with clamping & StringSet copy
+├── tunnel/
+│   └── NativeTunnel.kt          # JNI wrapper for libomnishield_tunnel.so
 ├── service/
-│   ├── ShieldRuntime.kt         # Live service StateFlow & QS tile refresh bridge
+│   ├── ShieldRuntime.kt         # Live service StateFlow, native metrics & QS tile bridge
 │   ├── ProxyNotificationHelper.kt # Silent ongoing notification with Stop action
 │   ├── ProxyService.kt          # Foreground Local Proxy service
-│   ├── LocalVpnService.kt       # Foreground TUN DoH + proxy VpnService
+│   ├── LocalVpnService.kt       # Foreground TUN DoH + proxy VpnService (default)
+│   ├── FullTunnelVpnService.kt  # Foreground Rust ipstack full-tunnel VpnService (opt-in)
 │   └── ProxyTileService.kt      # Quick Settings tile
 └── ui/
     ├── MainViewModel.kt         # StateFlow state, self-test & app-picker loader
