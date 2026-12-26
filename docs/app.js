@@ -5,10 +5,10 @@
   const REPO = "mrblue0746-Omni/OmniShield";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const FALLBACK_RELEASE = {
-    version: "v1.0.1",
+    version: "v1.1.0",
     url: `https://github.com/${REPO}/releases/latest`,
     pageUrl: `https://github.com/${REPO}/releases`,
-    date: "Dec 25, 2026"
+    date: "Dec 26, 2026"
   };
 
   /* Theme toggle */
