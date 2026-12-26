@@ -79,16 +79,16 @@ fun SetupGuideScreen(config: ShieldConfig) {
         item {
             SectionCard(
                 title = "2. Full-Tunnel VPN (Rust, Opt-In)",
-                subtitle = "Captures all app TCP/UDP including apps that ignore HTTP proxy hints"
+                subtitle = "Direct in-process TCP/UDP engine — no loopback SOCKS5 hop or proxy port"
             ) {
                 StepBullet("1", "Select Full-Tunnel VPN (Rust) on the Shield tab and tap Start.")
                 Spacer(Modifier.height(6.dp))
-                StepBullet("2", "All app IPv4/IPv6 TCP streams pass through the native Rust ipstack engine into the local anti-DPI proxy.")
+                StepBullet("2", "All app IPv4/IPv6 TCP streams are processed directly in Rust ipstack with TLS SNI splitting, HTTP Host obfuscation, and domain rules (no 127.0.0.1 hop).")
                 Spacer(Modifier.height(6.dp))
                 StepBullet("3", "DNS (UDP/53) routes through DoH, and UDP/443 (QUIC) is dropped by default so browsers fall back to TCP/TLS 1.3 for SNI splitting.")
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Note: Full-Tunnel uses slightly more CPU and battery than the default lightweight VPN Mode. Toggle Block QUIC under Bypass → Anti-DPI Engine.",
+                    "Note: DPI mode, chunking, domain rules, and Block QUIC apply live without restarting Full-Tunnel. Only per-app VPN rule changes require a restart.",
                     style = MaterialTheme.typography.labelMedium,
                     color = cs.onSurfaceVariant
                 )

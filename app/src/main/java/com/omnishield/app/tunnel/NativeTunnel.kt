@@ -4,6 +4,14 @@ object NativeTunnel {
     interface Callback {
         fun protectSocket(fd: Int): Boolean
         fun resolveDns(query: ByteArray): ByteArray?
+        fun onLog(
+            severity: Int,
+            protocol: String,
+            target: String,
+            action: String,
+            latencyMs: Long,
+            detail: String
+        )
     }
 
     val isAvailable: Boolean
@@ -24,15 +32,35 @@ object NativeTunnel {
 
     external fun nativeStart(
         tunFd: Int,
-        socksPort: Int,
-        blockQuic: Boolean,
         mtu: Int,
+        bypassMode: Int,
+        tcpChunkSize: Int,
+        chunkDelayMs: Int,
+        httpHeaderBypass: Boolean,
+        blockQuic: Boolean,
+        domainRuleMode: Int,
+        domainRulesRaw: String,
+        enableLogs: Boolean,
         callback: Callback
     ): Boolean
 
+    external fun nativeUpdateConfig(
+        bypassMode: Int,
+        tcpChunkSize: Int,
+        chunkDelayMs: Int,
+        httpHeaderBypass: Boolean,
+        blockQuic: Boolean,
+        domainRuleMode: Int,
+        domainRulesRaw: String,
+        enableLogs: Boolean
+    )
+
     external fun nativeStop()
 
-    external fun nativeQuicBlockedCount(): Long
+    /**
+     * Returns `[active, total, bytesSent, bytesReceived, tlsSplits, httpBypasses, failedConns, quicBlocked]`.
+     */
+    external fun nativeGetStats(): LongArray?
 
     external fun nativeResetCounters()
 

@@ -1,10 +1,11 @@
-mod socks5;
+mod dpi;
 mod tun_device;
 mod tunnel;
 
+use crate::dpi::TunnelConfig;
 use crate::tunnel::TunnelCallbacks;
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jint, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use std::os::unix::io::RawFd;
 use std::sync::Arc;
@@ -52,21 +53,86 @@ impl TunnelCallbacks for JniCallbacks {
         let j_resp = JByteArray::from(obj);
         env.convert_byte_array(j_resp).ok()
     }
+
+    fn on_log(
+        &self,
+        severity: i32,
+        protocol: &str,
+        target: &str,
+        action: &str,
+        latency_ms: i64,
+        detail: &str,
+    ) {
+        let Ok(mut env) = self.vm.attach_current_thread() else {
+            return;
+        };
+        let (Ok(j_proto), Ok(j_target), Ok(j_action), Ok(j_detail)) = (
+            env.new_string(protocol),
+            env.new_string(target),
+            env.new_string(action),
+            env.new_string(detail),
+        ) else {
+            return;
+        };
+        let _ = env.call_method(
+            self.callback_obj.as_obj(),
+            "onLog",
+            "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",
+            &[
+                JValue::Int(severity),
+                JValue::Object(&j_proto),
+                JValue::Object(&j_target),
+                JValue::Object(&j_action),
+                JValue::Long(latency_ms),
+                JValue::Object(&j_detail),
+            ],
+        );
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
 }
 
+fn read_jstring(env: &mut JNIEnv, value: &JString) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    env.get_string(value)
+        .map(|s| s.into())
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeStart(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     tun_fd: jint,
-    socks_port: jint,
-    block_quic: jboolean,
     mtu: jint,
+    bypass_mode: jint,
+    tcp_chunk_size: jint,
+    chunk_delay_ms: jint,
+    http_header_bypass: jboolean,
+    block_quic: jboolean,
+    domain_rule_mode: jint,
+    domain_rules_raw: JString,
+    enable_logs: jboolean,
     callback: JObject,
 ) -> jboolean {
-    if tun_fd < 0 || socks_port <= 0 || socks_port > 65535 || callback.is_null() {
+    if tun_fd < 0 || callback.is_null() {
         return JNI_FALSE;
     }
+    let rules_str = read_jstring(&mut env, &domain_rules_raw);
+    let config = TunnelConfig::from_raw(
+        bypass_mode,
+        tcp_chunk_size,
+        chunk_delay_ms,
+        http_header_bypass != 0,
+        block_quic != 0,
+        domain_rule_mode,
+        &rules_str,
+        enable_logs != 0,
+    );
     let Ok(vm) = env.get_java_vm() else {
         return JNI_FALSE;
     };
@@ -78,16 +144,38 @@ pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeStart(
         callback_obj: global_cb,
     });
     let safe_mtu = mtu.clamp(1280, 9000) as u16;
-    match tunnel::start_tunnel(
-        tun_fd as RawFd,
-        socks_port as u16,
-        block_quic != 0,
-        safe_mtu,
-        callbacks,
-    ) {
+    match tunnel::start_tunnel(tun_fd as RawFd, safe_mtu, config, callbacks) {
         Ok(()) => JNI_TRUE,
         Err(_) => JNI_FALSE,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeUpdateConfig(
+    mut env: JNIEnv,
+    _class: JClass,
+    bypass_mode: jint,
+    tcp_chunk_size: jint,
+    chunk_delay_ms: jint,
+    http_header_bypass: jboolean,
+    block_quic: jboolean,
+    domain_rule_mode: jint,
+    domain_rules_raw: JString,
+    enable_logs: jboolean,
+) {
+    let rules_str = read_jstring(&mut env, &domain_rules_raw);
+    let config = TunnelConfig::from_raw(
+        bypass_mode,
+        tcp_chunk_size,
+        chunk_delay_ms,
+        http_header_bypass != 0,
+        block_quic != 0,
+        domain_rule_mode,
+        &rules_str,
+        enable_logs != 0,
+    );
+    tunnel::update_config(config);
 }
 
 #[no_mangle]
@@ -99,11 +187,18 @@ pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeStop(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeQuicBlockedCount(
-    _env: JNIEnv,
+pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeGetStats(
+    env: JNIEnv,
     _class: JClass,
-) -> jlong {
-    tunnel::quic_blocked_count()
+) -> jlongArray {
+    let values = tunnel::get_stats();
+    let Ok(arr) = env.new_long_array(values.len() as i32) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_long_array_region(&arr, 0, &values).is_err() {
+        return std::ptr::null_mut();
+    }
+    arr.into_raw()
 }
 
 #[no_mangle]
@@ -111,7 +206,7 @@ pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeResetCo
     _env: JNIEnv,
     _class: JClass,
 ) {
-    tunnel::reset_quic_blocked_count();
+    tunnel::reset_counters();
 }
 
 #[no_mangle]
@@ -119,7 +214,7 @@ pub extern "system" fn Java_com_omnishield_app_tunnel_NativeTunnel_nativeVersion
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    env.new_string("omnishield-ipstack/0.1.0")
+    env.new_string("omnishield-ipstack/0.2.0-direct")
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }

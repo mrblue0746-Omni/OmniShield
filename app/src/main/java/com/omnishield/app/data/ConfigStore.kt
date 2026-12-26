@@ -26,6 +26,7 @@ class ConfigStore(context: Context) {
         val next = transform(_config.value).sanitized()
         save(next)
         _config.value = next
+        com.omnishield.app.service.ShieldRuntime.syncNativeConfig(next)
         return next
     }
 

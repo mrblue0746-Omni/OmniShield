@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.omnishield.app.core.DnsPacketHelper
 import com.omnishield.app.core.DohResolver
-import com.omnishield.app.core.LocalProxyServer
 import com.omnishield.app.core.LogSeverity
 import com.omnishield.app.core.OperationMode
 import com.omnishield.app.core.ShieldConfig
@@ -21,8 +20,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 class FullTunnelVpnService : VpnService() {
     private lateinit var configStore: ConfigStore
-    @Volatile
-    private var proxyServer: LocalProxyServer? = null
     @Volatile
     private var dohResolver: DohResolver? = null
     @Volatile
@@ -48,7 +45,7 @@ class FullTunnelVpnService : VpnService() {
         val initialNotif = ProxyNotificationHelper.buildNotification(
             context = this,
             title = "OmniShield · Full-Tunnel VPN",
-            contentText = "Starting Rust ipstack + local proxy…",
+            contentText = "Starting direct Rust ipstack engine…",
             stopServiceClass = FullTunnelVpnService::class.java
         )
         ProxyNotificationHelper.startForegroundCompat(this, initialNotif)
@@ -68,7 +65,6 @@ class FullTunnelVpnService : VpnService() {
         runCatching { pendingTeardown?.join(500) }
         if (generation.get() != myGen) return
 
-        var localServer: LocalProxyServer? = null
         var localTun: ParcelFileDescriptor? = null
         try {
             if (!NativeTunnel.isAvailable) {
@@ -84,21 +80,6 @@ class FullTunnelVpnService : VpnService() {
                 stats = ShieldRuntime.stats
             )
             dohResolver = resolver
-
-            val server = LocalProxyServer(
-                configProvider = { configStore.current() },
-                dohResolver = resolver,
-                socketProtector = protector,
-                stats = ShieldRuntime.stats
-            )
-            val actualPort = server.start(bindHost = "127.0.0.1", port = config.listenPort)
-            localServer = server
-
-            if (generation.get() != myGen) {
-                resolver.cancelInFlight()
-                server.stop()
-                return
-            }
 
             val builder = Builder()
                 .setSession("OmniShield Full-Tunnel")
@@ -142,7 +123,6 @@ class FullTunnelVpnService : VpnService() {
 
             if (generation.get() != myGen) {
                 resolver.cancelInFlight()
-                server.stop()
                 return
             }
 
@@ -153,7 +133,6 @@ class FullTunnelVpnService : VpnService() {
             if (generation.get() != myGen) {
                 runCatching { tun.close() }
                 resolver.cancelInFlight()
-                server.stop()
                 return
             }
 
@@ -178,24 +157,55 @@ class FullTunnelVpnService : VpnService() {
                     )
                     return DnsPacketHelper.buildDnsErrorResponse(query, rcode = 2)
                 }
+
+                override fun onLog(
+                    severity: Int,
+                    protocol: String,
+                    target: String,
+                    action: String,
+                    latencyMs: Long,
+                    detail: String
+                ) {
+                    val cfg = configStore.current()
+                    val sev = when (severity) {
+                        1 -> LogSeverity.SUCCESS
+                        2 -> LogSeverity.WARNING
+                        3 -> LogSeverity.ERROR
+                        else -> LogSeverity.INFO
+                    }
+                    ShieldRuntime.stats.log(
+                        enabled = cfg.enableConnectionLogs,
+                        severity = sev,
+                        protocol = protocol,
+                        target = target,
+                        action = action,
+                        dnsSource = if (cfg.dohEnabled) cfg.dohProvider.label else "System",
+                        latencyMs = latencyMs,
+                        detail = detail
+                    )
+                }
             }
 
             val started = NativeTunnel.nativeStart(
                 tunFd = tun.fd,
-                socksPort = actualPort,
-                blockQuic = config.blockQuic,
                 mtu = VPN_MTU,
+                bypassMode = config.bypassMode.ordinal,
+                tcpChunkSize = config.tcpChunkSize,
+                chunkDelayMs = config.chunkDelayMs,
+                httpHeaderBypass = config.httpHeaderBypass,
+                blockQuic = config.blockQuic,
+                domainRuleMode = config.domainRuleMode.ordinal,
+                domainRulesRaw = config.domainRulesRaw,
+                enableLogs = config.enableConnectionLogs,
                 callback = callback
             )
             if (!started) {
-                throw IllegalStateException("Failed to initialize Rust ipstack tunnel.")
+                throw IllegalStateException("Failed to initialize direct Rust ipstack tunnel.")
             }
 
-            proxyServer = server
             tunInterface = tun
             ShieldRuntime.attachDohResolver(resolver)
 
-            val endpoint = "127.0.0.1:$actualPort"
             val quicLabel = if (config.blockQuic) "QUIC blocked" else "QUIC allowed"
             val engineVer = runCatching { NativeTunnel.nativeVersion() }.getOrDefault("ipstack")
 
@@ -203,24 +213,24 @@ class FullTunnelVpnService : VpnService() {
                 enabled = config.enableConnectionLogs,
                 severity = LogSeverity.SUCCESS,
                 protocol = "FullTunnel",
-                target = endpoint,
+                target = "Direct TUN",
                 action = "Started",
                 dnsSource = if (config.dohEnabled) config.dohProvider.label else "System",
-                detail = "$engineVer · $quicLabel · ${config.bypassMode.shortLabel}"
+                detail = "$engineVer · no loopback hop · $quicLabel · ${config.bypassMode.shortLabel}"
             )
 
             val activeNotif = ProxyNotificationHelper.buildNotification(
                 context = this,
                 title = "OmniShield · Full-Tunnel Active",
-                contentText = "All apps via Rust ipstack ($quicLabel)",
+                contentText = "Direct Rust ipstack ($quicLabel)",
                 stopServiceClass = FullTunnelVpnService::class.java
             )
             ProxyNotificationHelper.startForegroundCompat(this, activeNotif)
             ShieldRuntime.markRunning(
                 context = this,
                 mode = OperationMode.FULL_TUNNEL_VPN,
-                boundHost = "127.0.0.1",
-                actualPort = actualPort,
+                boundHost = "Direct TUN",
+                actualPort = -1,
                 configSnapshot = config,
                 statusNote = rulePlan.fallbackReason
             )
@@ -228,7 +238,6 @@ class FullTunnelVpnService : VpnService() {
             runCatching { NativeTunnel.nativeStop() }
             runCatching { localTun?.close() }
             runCatching { dohResolver?.cancelInFlight() }
-            runCatching { localServer?.stop() }
             if (generation.get() != myGen) return
             val msg = e.message ?: e.javaClass.simpleName
             ShieldRuntime.stats.log(
@@ -263,7 +272,7 @@ class FullTunnelVpnService : VpnService() {
 
     private fun stopTunnelAndSelf(error: String? = null) {
         generation.incrementAndGet()
-        val wasRunning = startingOrRunning.getAndSet(false) || tunInterface != null || proxyServer?.isRunning == true
+        val wasRunning = startingOrRunning.getAndSet(false) || tunInterface != null
         cleanupResourcesAsync()
         if (wasRunning) {
             ShieldRuntime.stats.log(
@@ -285,8 +294,6 @@ class FullTunnelVpnService : VpnService() {
         tunInterface = null
         val resolver = dohResolver
         dohResolver = null
-        val server = proxyServer
-        proxyServer = null
 
         val teardown = Thread({
             if (NativeTunnel.isAvailable) {
@@ -294,7 +301,6 @@ class FullTunnelVpnService : VpnService() {
             }
             runCatching { tun?.close() }
             resolver?.cancelInFlight()
-            runCatching { server?.stop() }
         }, "omnishield-full-stop").apply {
             isDaemon = true
             start()
@@ -309,7 +315,7 @@ class FullTunnelVpnService : VpnService() {
 
     override fun onDestroy() {
         generation.incrementAndGet()
-        val wasActive = startingOrRunning.getAndSet(false) || tunInterface != null || proxyServer?.isRunning == true
+        val wasActive = startingOrRunning.getAndSet(false) || tunInterface != null
         cleanupResourcesAsync()
         startupExecutor.shutdownNow()
         if (wasActive && ShieldRuntime.state.value.activeMode == OperationMode.FULL_TUNNEL_VPN) {

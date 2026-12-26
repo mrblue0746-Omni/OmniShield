@@ -94,14 +94,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runSelfTest(onDone: (SelfTestResult) -> Unit = {}) {
         val snapshot = runtime.value
-        val port = if (snapshot.isRunning && snapshot.actualPort > 0) {
+        if (!snapshot.isRunning) {
+            _selfTest.value = SelfTestUiState(
+                running = false,
+                result = SelfTestResult(
+                    success = false,
+                    summary = "Start OmniShield first to run the self-test."
+                )
+            )
+            return
+        }
+
+        if (snapshot.activeMode == OperationMode.FULL_TUNNEL_VPN) {
+            if (_selfTest.value.running) return
+            _selfTest.value = SelfTestUiState(running = true, result = null)
+            viewModelScope.launch(Dispatchers.IO) {
+                val result = ShieldRuntime.probeDoh()
+                _selfTest.value = SelfTestUiState(running = false, result = result)
+                onDone(result)
+            }
+            return
+        }
+
+        val port = if (snapshot.actualPort > 0) {
             snapshot.actualPort
         } else {
             _selfTest.value = SelfTestUiState(
                 running = false,
                 result = SelfTestResult(
                     success = false,
-                    summary = "Start OmniShield first to run the proxy self-test."
+                    summary = "Proxy is not running on a valid port."
                 )
             )
             return

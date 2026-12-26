@@ -10,7 +10,7 @@ An open-source, zero-bloat Android anti-DPI proxy and encrypted DNS-over-HTTPS (
 
 - **VPN Mode (DoH + Proxy, Default):** Local Android `VpnService` (`MTU = 1500`, address `10.111.222.1/32`, DNS server/route `10.111.222.2/32`) that intercepts IPv4/UDP DNS queries on the TUN interface, resolves them over RFC 8484 DoH (`8`-thread pool with synchronized TUN writes), exempts outbound sockets via `VpnService.protect()`, and on Android 10+ (API 29+) calls `setHttpProxy()` to route proxy-aware apps automatically through `127.0.0.1:<port>`.
 - **Local Proxy Mode:** Foreground service exposing a loopback HTTP/HTTPS & SOCKS5 proxy on `127.0.0.1:<port>` (or `0.0.0.0:<port>` when **Allow LAN** is enabled).
-- **Full-Tunnel VPN (Rust, Opt-In):** Captures all app IPv4/IPv6 TCP and UDP traffic via an embedded Rust `ipstack 1.1.1` engine (`arm64-v8a` & `armeabi-v7a`, 16 KB page-aligned), routing TCP into the local SOCKS5/anti-DPI proxy, DNS (UDP/53) to `DohResolver`, dropping UDP/443 when **Block QUIC** is enabled (default on), and relaying other UDP via protected sockets.
+- **Full-Tunnel VPN (Rust, Opt-In):** Captures all app IPv4/IPv6 TCP and UDP traffic via an embedded Rust `ipstack 1.1.1` engine (`arm64-v8a` & `armeabi-v7a`, 16 KB page-aligned) with **direct in-process TLS/HTTP anti-DPI and SNI/Host domain-rule matching** (no loopback SOCKS5 hop or proxy port), DNS (UDP/53) to `DohResolver`, live-toggleable UDP/443 **Block QUIC** (default on), and protected UDP relay.
 - **Dual-Protocol Proxy (`LocalProxyServer`):** Auto-detects SOCKS5 (`0x05`) vs HTTP/HTTPS (`CONNECT` tunnel + plain HTTP forwarding with `400`/`502` responses), RFC 1928 no-auth SOCKS5 `CONNECT` (IPv4, domain, IPv6), bidirectional stream relay with socket timeouts (`10s` connect / `60s` read), active/total counters, byte tracking, and per-connection domain rule routing.
 - **TLS ClientHello Parser & Anti-DPI Engine (`TlsClientHelloParser`, `DpiBypassEngine`, `FragmentingSocket`):** Parses TLS 1.0–1.3 ClientHello records to find the exact SNI offset and midpoint split index. Supports:
   - `TLS Record + TCP Split` (default): 2 RFC-compliant TLS records split inside SNI + small `TCP_NODELAY` chunks (`1–64` bytes, `0–100` ms delay).
@@ -32,9 +32,8 @@ flowchart LR
     RT --> VPN["LocalVpnService<br/>TUN 10.111.222.1/32 (DNS .2)"]
     RT --> PRX["ProxyService<br/>Foreground Loopback Service"]
     VPN --> DNS["DnsPacketHelper<br/>IPv4/UDP + RFC 1071"]
-    FT["FullTunnelVpnService<br/>Opt-in IPv4/IPv6 TUN"] --> RUST["NativeTunnel (Rust ipstack)<br/>TCP→SOCKS5 · UDP/53→DoH · QUIC drop"]
+    FT["FullTunnelVpnService<br/>Opt-in IPv4/IPv6 TUN"] --> RUST["NativeTunnel (Rust ipstack)<br/>Direct DPI/SNI · UDP/53→DoH · QUIC drop"]
     RUST --> DOH
-    RUST --> SRV
     DNS --> DOH["DohResolver<br/>RFC 8484 + FragmentingSocket"]
     VPN --> SRV["LocalProxyServer<br/>HTTP/HTTPS & SOCKS5"]
     PRX --> SRV
@@ -79,7 +78,7 @@ export KEY_PASSWORD="your-key-password"
 ## Quick Guide
 
 1. **VPN Mode (Default):** On the **Shield** tab, leave **VPN Mode (DoH + Proxy)** selected, tap **Start**, and approve Android's local VPN dialog. DNS routes through encrypted DoH (`10.111.222.2`) and Android 10+ proxy-aware apps automatically use `127.0.0.1:10808`.
-2. **Full-Tunnel VPN (Rust, Opt-In):** Select **Full-Tunnel VPN (Rust)** to capture all app TCP/UDP (including apps that ignore `setHttpProxy()`). Toggle **Block QUIC (UDP 443)** under **Bypass → Anti-DPI Engine** (on by default to force TCP/TLS 1.3 fallback).
+2. **Full-Tunnel VPN (Rust, Opt-In):** Select **Full-Tunnel VPN (Rust)** to capture all app TCP/UDP directly in Rust (no loopback SOCKS5 hop or proxy port, including apps that ignore `setHttpProxy()`). DPI mode, chunking, domain rules, and **Block QUIC (UDP 443)** (on by default) apply live without restarting.
 3. **Local Proxy / Wi-Fi Manual Proxy:** Select **Local Proxy**, start OmniShield, then open **Setup → Open Wi-Fi Settings** and configure Manual Proxy `127.0.0.1` / `10808`.
 4. **Browser / SOCKS5 Clients:** Point your browser or app at `127.0.0.1:10808` (auto-detects SOCKS5 vs HTTP/HTTPS) and enable remote/proxied DNS for SOCKS5.
 5. **Verify:** Tap **Test** on the **Shield** tab while active to run an end-to-end HTTPS trace probe against `www.cloudflare.com/cdn-cgi/trace`.

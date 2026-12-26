@@ -6,10 +6,12 @@ import android.content.Intent
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
 import com.omnishield.app.core.ConnectionLogEntry
+import com.omnishield.app.core.DnsPacketHelper
 import com.omnishield.app.core.DohResolver
 import com.omnishield.app.core.OperationMode
 import com.omnishield.app.core.ProxyStats
 import com.omnishield.app.core.ProxyStatsSnapshot
+import com.omnishield.app.core.SelfTestResult
 import com.omnishield.app.core.ShieldConfig
 import com.omnishield.app.core.VpnAppRuleMode
 import com.omnishield.app.data.ConfigStore
@@ -21,18 +23,24 @@ import kotlinx.coroutines.flow.asStateFlow
 data class StartedNetworkConfig(
     val listenPort: Int,
     val allowLan: Boolean,
-    val blockQuic: Boolean,
     val vpnAppRuleMode: VpnAppRuleMode,
     val vpnAppPackages: Set<String>
 ) {
     fun requiresRestart(current: ShieldConfig, activeMode: OperationMode?): Boolean {
-        if (listenPort != current.listenPort) return true
-        if (activeMode == OperationMode.LOCAL_PROXY && allowLan != current.allowLan) return true
-        if (activeMode == OperationMode.VPN_DOH_PROXY || activeMode == OperationMode.FULL_TUNNEL_VPN) {
+        if (activeMode == OperationMode.LOCAL_PROXY) {
+            if (listenPort != current.listenPort) return true
+            if (allowLan != current.allowLan) return true
+        }
+        if (activeMode == OperationMode.VPN_DOH_PROXY) {
+            if (listenPort != current.listenPort) return true
             if (vpnAppRuleMode != current.vpnAppRuleMode) return true
             if (vpnAppPackages != current.vpnAppPackages) return true
         }
-        if (activeMode == OperationMode.FULL_TUNNEL_VPN && blockQuic != current.blockQuic) return true
+        if (activeMode == OperationMode.FULL_TUNNEL_VPN) {
+            // DPI mode, chunking, Host obfuscation, Block QUIC, and domain rules update live via JNI.
+            if (vpnAppRuleMode != current.vpnAppRuleMode) return true
+            if (vpnAppPackages != current.vpnAppPackages) return true
+        }
         return false
     }
 }
@@ -48,7 +56,12 @@ data class RuntimeSnapshot(
     val lastError: String? = null
 ) {
     val endpointLabel: String
-        get() = if (isRunning && actualPort > 0) "$boundHost:$actualPort" else "Off"
+        get() = when {
+            !isRunning -> "Off"
+            activeMode == OperationMode.FULL_TUNNEL_VPN -> "Direct TUN"
+            actualPort > 0 -> "$boundHost:$actualPort"
+            else -> "Off"
+        }
 
     fun needsRestart(config: ShieldConfig): Boolean =
         isRunning && (startedConfig?.requiresRestart(config, activeMode) == true)
@@ -81,6 +94,47 @@ object ShieldRuntime {
         return true
     }
 
+    fun probeDoh(): SelfTestResult {
+        val resolver = activeDohResolver ?: return SelfTestResult(
+            success = false,
+            summary = "No active DoH resolver found."
+        )
+        val startMs = System.currentTimeMillis()
+        return try {
+            val query = DnsPacketHelper.buildDnsQuery(
+                domain = "www.cloudflare.com",
+                queryType = DnsPacketHelper.TYPE_A,
+                transactionId = 0x5A5A
+            )
+            val resp = resolver.resolveRawDnsQuery(query)
+            val latency = System.currentTimeMillis() - startMs
+            val addrs = resp?.let { DnsPacketHelper.extractAddresses(it, DnsPacketHelper.TYPE_A) }.orEmpty()
+            if (addrs.isNotEmpty()) {
+                val preview = addrs.take(2).joinToString(", ") { it.hostAddress ?: "" }
+                SelfTestResult(
+                    success = true,
+                    latencyMs = latency,
+                    summary = "DoH verified in ${latency} ms (Direct TUN)",
+                    rawSnippet = "www.cloudflare.com → $preview · No loopback proxy port in Full-Tunnel mode"
+                )
+            } else {
+                SelfTestResult(
+                    success = false,
+                    latencyMs = latency,
+                    summary = "DoH probe returned no IPv4 answer.",
+                    errorMessage = "Empty DNS response"
+                )
+            }
+        } catch (e: Exception) {
+            SelfTestResult(
+                success = false,
+                latencyMs = System.currentTimeMillis() - startMs,
+                summary = "DoH probe failed: ${e.message ?: e.javaClass.simpleName}",
+                errorMessage = e.message ?: e.javaClass.simpleName
+            )
+        }
+    }
+
     fun markRunning(
         context: Context,
         mode: OperationMode,
@@ -99,7 +153,6 @@ object ShieldRuntime {
             startedConfig = StartedNetworkConfig(
                 listenPort = configSnapshot.listenPort,
                 allowLan = configSnapshot.allowLan,
-                blockQuic = configSnapshot.blockQuic,
                 vpnAppRuleMode = configSnapshot.vpnAppRuleMode,
                 vpnAppPackages = configSnapshot.vpnAppPackages.toSet()
             ),
@@ -132,9 +185,28 @@ object ShieldRuntime {
         refreshLogsIfChanged()
     }
 
+    fun syncNativeConfig(config: ShieldConfig) {
+        val snap = _state.value
+        if (!snap.isRunning || snap.activeMode != OperationMode.FULL_TUNNEL_VPN) return
+        if (!NativeTunnel.isAvailable) return
+        runCatching {
+            NativeTunnel.nativeUpdateConfig(
+                bypassMode = config.bypassMode.ordinal,
+                tcpChunkSize = config.tcpChunkSize,
+                chunkDelayMs = config.chunkDelayMs,
+                httpHeaderBypass = config.httpHeaderBypass,
+                blockQuic = config.blockQuic,
+                domainRuleMode = config.domainRuleMode.ordinal,
+                domainRulesRaw = config.domainRulesRaw,
+                enableLogs = config.enableConnectionLogs
+            )
+        }
+    }
+
     private fun syncNativeMetrics() {
-        if (NativeTunnel.isAvailable) {
-            runCatching { stats.setQuicBlockedCount(NativeTunnel.nativeQuicBlockedCount()) }
+        if (!NativeTunnel.isAvailable) return
+        runCatching {
+            NativeTunnel.nativeGetStats()?.let { stats.setNativeMetrics(it) }
         }
     }
 

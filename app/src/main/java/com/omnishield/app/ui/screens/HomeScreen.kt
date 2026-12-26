@@ -288,7 +288,11 @@ fun HomeScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            "Restart required to apply updated port, LAN, QUIC, or app rules.",
+                            if (activeMode == OperationMode.FULL_TUNNEL_VPN) {
+                                "Restart required to apply updated app rules."
+                            } else {
+                                "Restart required to apply updated port, LAN, or app rules."
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurface,
                             modifier = Modifier.weight(1f)
@@ -415,10 +419,16 @@ fun HomeScreen(
 
         // Endpoint Card
         item {
+            val isFullTunnel = activeMode == OperationMode.FULL_TUNNEL_VPN
             SectionCard(
-                title = "Local Proxy Endpoint",
+                title = if (isFullTunnel) "Tunnel Path" else "Local Proxy Endpoint",
                 trailing = {
-                    if (config.allowLan && (!isRunning || runtime.activeMode == OperationMode.LOCAL_PROXY)) {
+                    if (isFullTunnel) {
+                        PillBadge(
+                            if (isRunning) "DIRECT" else "NO PORT",
+                            tint = if (isRunning) omni.accentEmerald else omni.accentViolet
+                        )
+                    } else if (config.allowLan && (!isRunning || runtime.activeMode == OperationMode.LOCAL_PROXY)) {
                         PillBadge("LAN OPEN", tint = omni.accentAmber)
                     } else {
                         PillBadge(
@@ -440,30 +450,36 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "HTTP/HTTPS & SOCKS5 (auto-detect)",
+                                text = if (isFullTunnel) {
+                                    "IPv4/IPv6 TUN → Rust ipstack (no loopback hop)"
+                                } else {
+                                    "HTTP/HTTPS & SOCKS5 (auto-detect)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onSurfaceVariant
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = endpointText,
+                                text = if (isFullTunnel) "Direct In-Process" else endpointText,
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = if (isFullTunnel) FontFamily.Default else FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = if (isRunning) omni.accentEmerald else cs.primary
                             )
                         }
-                        IconButton(onClick = {
-                            clipboard.setText(AnnotatedString(endpointText))
-                            copiedEndpoint = true
-                            notify("Copied $endpointText")
-                        }) {
-                            Icon(
-                                if (copiedEndpoint) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy endpoint",
-                                tint = if (copiedEndpoint) omni.accentEmerald else cs.onSurfaceVariant
-                            )
+                        if (!isFullTunnel) {
+                            IconButton(onClick = {
+                                clipboard.setText(AnnotatedString(endpointText))
+                                copiedEndpoint = true
+                                notify("Copied $endpointText")
+                            }) {
+                                Icon(
+                                    if (copiedEndpoint) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy endpoint",
+                                    tint = if (copiedEndpoint) omni.accentEmerald else cs.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -472,9 +488,14 @@ fun HomeScreen(
 
         // Inline Self-Test Card
         item {
+            val isFullTunnel = activeMode == OperationMode.FULL_TUNNEL_VPN
             SectionCard(
                 title = "Connection Self-Test",
-                subtitle = "Probes https://www.cloudflare.com/cdn-cgi/trace via local proxy",
+                subtitle = if (isFullTunnel) {
+                    "Verifies live encrypted DoH (no loopback proxy port in Full-Tunnel)"
+                } else {
+                    "Probes https://www.cloudflare.com/cdn-cgi/trace via local proxy"
+                },
                 trailing = {
                     FilledTonalButton(
                         onClick = {
@@ -502,9 +523,13 @@ fun HomeScreen(
                 if (res == null) {
                     Text(
                         text = if (isRunning) {
-                            "Tap Test to verify end-to-end DoH + TLS fragmentation."
+                            if (isFullTunnel) {
+                                "Tap Test to probe DoH resolution; check Live Metrics below for TCP/TLS splits."
+                            } else {
+                                "Tap Test to verify end-to-end DoH + TLS fragmentation."
+                            }
                         } else {
-                            "Start OmniShield first, then run a loopback HTTPS test."
+                            "Start OmniShield first, then run a self-test."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant
@@ -629,7 +654,7 @@ fun HomeScreen(
                                 label = "TUNNEL ENGINE",
                                 value = if (activeMode == OperationMode.FULL_TUNNEL_VPN) "Rust" else "Kotlin",
                                 accent = if (activeMode == OperationMode.FULL_TUNNEL_VPN) omni.accentCyan else cs.onSurfaceVariant,
-                                detail = if (activeMode == OperationMode.FULL_TUNNEL_VPN) "ipstack 1.1.1" else "TUN DNS + proxy",
+                                detail = if (activeMode == OperationMode.FULL_TUNNEL_VPN) "ipstack 1.1.1 (direct)" else "TUN DNS + proxy",
                                 modifier = Modifier.weight(1f)
                             )
                         }

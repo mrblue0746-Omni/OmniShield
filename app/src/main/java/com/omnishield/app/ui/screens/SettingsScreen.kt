@@ -154,7 +154,7 @@ fun SettingsScreen(
                 )
                 SettingToggleRow(
                     title = "Block QUIC (UDP 443)",
-                    description = "Full-Tunnel Mode only: drops HTTP/3 UDP so apps fall back to TCP where SNI splitting works",
+                    description = "Full-Tunnel Mode only (applies live): drops HTTP/3 UDP so apps fall back to TCP where SNI splitting works",
                     checked = config.blockQuic,
                     onCheckedChange = vm::setBlockQuic
                 )

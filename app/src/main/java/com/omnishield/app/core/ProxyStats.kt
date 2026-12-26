@@ -17,6 +17,14 @@ class ProxyStats(
     private val dohCacheHits = AtomicLong(0)
     private val dohErrors = AtomicLong(0)
     private val failedConnections = AtomicLong(0)
+
+    private val nativeActiveConnections = AtomicInteger(0)
+    private val nativeTotalConnections = AtomicLong(0)
+    private val nativeBytesSent = AtomicLong(0)
+    private val nativeBytesReceived = AtomicLong(0)
+    private val nativeTlsSplitCount = AtomicLong(0)
+    private val nativeHttpBypassCount = AtomicLong(0)
+    private val nativeFailedConnections = AtomicLong(0)
     private val quicBlockedCount = AtomicLong(0)
 
     private val logIdSeq = AtomicLong(1)
@@ -70,8 +78,16 @@ class ProxyStats(
         failedConnections.incrementAndGet()
     }
 
-    fun setQuicBlockedCount(count: Long) {
-        quicBlockedCount.set(count.coerceAtLeast(0L))
+    fun setNativeMetrics(values: LongArray) {
+        if (values.size < 8) return
+        nativeActiveConnections.set(values[0].coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+        nativeTotalConnections.set(values[1].coerceAtLeast(0L))
+        nativeBytesSent.set(values[2].coerceAtLeast(0L))
+        nativeBytesReceived.set(values[3].coerceAtLeast(0L))
+        nativeTlsSplitCount.set(values[4].coerceAtLeast(0L))
+        nativeHttpBypassCount.set(values[5].coerceAtLeast(0L))
+        nativeFailedConnections.set(values[6].coerceAtLeast(0L))
+        quicBlockedCount.set(values[7].coerceAtLeast(0L))
     }
 
     fun currentLogVersion(): Long = logVersion.get()
@@ -108,17 +124,17 @@ class ProxyStats(
     }
 
     fun snapshot(): ProxyStatsSnapshot = ProxyStatsSnapshot(
-        activeConnections = activeConnections.get(),
-        totalConnections = totalConnections.get(),
-        bytesSent = bytesSent.get(),
-        bytesReceived = bytesReceived.get(),
-        tlsSplitCount = tlsSplitCount.get(),
+        activeConnections = activeConnections.get() + nativeActiveConnections.get(),
+        totalConnections = totalConnections.get() + nativeTotalConnections.get(),
+        bytesSent = bytesSent.get() + nativeBytesSent.get(),
+        bytesReceived = bytesReceived.get() + nativeBytesReceived.get(),
+        tlsSplitCount = tlsSplitCount.get() + nativeTlsSplitCount.get(),
         dohTlsSplitCount = dohTlsSplitCount.get(),
-        httpBypassCount = httpBypassCount.get(),
+        httpBypassCount = httpBypassCount.get() + nativeHttpBypassCount.get(),
         dohQueries = dohQueries.get(),
         dohCacheHits = dohCacheHits.get(),
         dohErrors = dohErrors.get(),
-        failedConnections = failedConnections.get(),
+        failedConnections = failedConnections.get() + nativeFailedConnections.get(),
         quicBlockedCount = quicBlockedCount.get()
     )
 
@@ -154,6 +170,12 @@ class ProxyStats(
         dohCacheHits.set(0)
         dohErrors.set(0)
         failedConnections.set(0)
+        nativeTotalConnections.set(0)
+        nativeBytesSent.set(0)
+        nativeBytesReceived.set(0)
+        nativeTlsSplitCount.set(0)
+        nativeHttpBypassCount.set(0)
+        nativeFailedConnections.set(0)
         quicBlockedCount.set(0)
     }
 }
